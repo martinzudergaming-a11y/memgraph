@@ -10,17 +10,24 @@
 // licenses/APL.txt.
 
 #include <algorithm>
+#include <array>
+#include <chrono>
 #include <cmath>
 #include <limits>
 #include <map>
+#include <optional>
 #include <string>
 #include <utility>
 #include <vector>
 
 #include <gtest/gtest.h>
 
+#include "storage/v2/point.hpp"
+#include "storage/v2/temporal.hpp"
+
 #include "query/relations/agreement.hpp"
 #include "query/relations/comparability.hpp"
+#include "query/relations/equality.hpp"
 #include "query/relations/equivalence.hpp"
 #include "query/relations/orderability.hpp"
 
@@ -256,6 +263,168 @@ TEST(Comparability, OrdersListsElementByElement) {
   auto const order = comparability::Compare(shorter, longer);
   ASSERT_TRUE(order.has_value());
   EXPECT_TRUE(std::is_lt(*order)) << "a list that is the start of another comes first";
+}
+
+// The relations, checked over every type rather than over a sample.
+//
+// A type added to TypedValue::Type already fails to compile until each relation
+// places it, because every relation switches exhaustively. What that does not
+// reach is whether the placements are consistent with one another, which is
+// what the properties below assert. Driving them from Representative puts the
+// new type into all of them at once.
+
+using memgraph::storage::Enum;
+using memgraph::storage::EnumTypeId;
+using memgraph::storage::EnumValueId;
+using memgraph::storage::Point2d;
+using memgraph::storage::Point3d;
+using enum memgraph::storage::CoordinateReferenceSystem;
+
+/// One value of the given type, or nothing where this suite cannot supply one.
+///
+/// Exhaustive by design: adding a type will not compile until it is placed here,
+/// which is the point. Two groups answer nothing, for different reasons, and
+/// both are named rather than omitted.
+std::optional<TypedValue> Representative(TypedValue::Type type) {
+  switch (type) {
+    using enum TypedValue::Type;
+    case Null:
+      return TypedValue();
+    case Bool:
+      return TypedValue(true);
+    case Int:
+      return TypedValue(int64_t{42});
+    case Double:
+      return TypedValue(3.5);
+    case String:
+      return TypedValue("s");
+    case List:
+      return TypedValue(std::vector<TypedValue>{TypedValue(int64_t{1})});
+    case Map: {
+      auto entries = std::map<std::string, TypedValue>{};
+      entries.emplace("k", TypedValue(int64_t{1}));
+      return TypedValue(std::move(entries));
+    }
+    case Date:
+      return TypedValue(memgraph::utils::Date{std::chrono::microseconds{86'400'000'000}});
+    case LocalTime:
+      return TypedValue(memgraph::utils::LocalTime{int64_t{3'600'000'000}});
+    case LocalDateTime:
+      return TypedValue(memgraph::utils::LocalDateTime{int64_t{86'400'000'000}});
+    case ZonedDateTime:
+      return TypedValue(memgraph::utils::ZonedDateTime{
+          std::chrono::sys_time<std::chrono::microseconds>{std::chrono::microseconds{86'400'000'000}},
+          memgraph::utils::Timezone{std::chrono::minutes{0}}});
+    case Duration:
+      return TypedValue(memgraph::utils::Duration{1'000'000});
+    case Enum:
+      return TypedValue(memgraph::storage::Enum{EnumTypeId{2}, EnumValueId{42}});
+    case Point2d:
+      return TypedValue(memgraph::storage::Point2d{Cartesian_2d, 1.0, 2.0});
+    case Point3d:
+      return TypedValue(memgraph::storage::Point3d{Cartesian_3d, 1.0, 2.0, 3.0});
+
+    // Building one needs a storage accessor, which this suite deliberately does
+    // without so that a relation can be exercised apart from a database. The
+    // plan-level suites cover the relations over these.
+    case Vertex:
+    case Edge:
+    case Path:
+    case VirtualEdge:
+    case VirtualNode:
+      return std::nullopt;
+
+    // No relation places these; each raises rather than comparing.
+    case Graph:
+    case VirtualGraph:
+    case Function:
+      return std::nullopt;
+  }
+}
+
+/// Every type, so the properties below run over all of them.
+///
+/// The exhaustive switch above is what forces a new type to be considered; this
+/// list still has to be extended by hand when one is added at the end, which the
+/// assertion below catches only for a type added anywhere else.
+constexpr std::array kAllTypes{
+    TypedValue::Type::Null,          TypedValue::Type::Bool,          TypedValue::Type::Int,
+    TypedValue::Type::Double,        TypedValue::Type::String,        TypedValue::Type::List,
+    TypedValue::Type::Map,           TypedValue::Type::Vertex,        TypedValue::Type::Edge,
+    TypedValue::Type::Path,          TypedValue::Type::Date,          TypedValue::Type::LocalTime,
+    TypedValue::Type::LocalDateTime, TypedValue::Type::ZonedDateTime, TypedValue::Type::Duration,
+    TypedValue::Type::Graph,         TypedValue::Type::VirtualGraph,  TypedValue::Type::Function,
+    TypedValue::Type::Enum,          TypedValue::Type::Point2d,       TypedValue::Type::Point3d,
+    TypedValue::Type::VirtualEdge,   TypedValue::Type::VirtualNode};
+static_assert(kAllTypes.size() == static_cast<size_t>(TypedValue::Type::VirtualNode) + 1,
+              "a type was added; extend kAllTypes so the relation properties cover it");
+
+/// The representatives this suite can build, one per type.
+std::vector<TypedValue> Representatives() {
+  std::vector<TypedValue> values;
+  for (auto const type : kAllTypes) {
+    if (auto value = Representative(type)) values.push_back(std::move(*value));
+  }
+  return values;
+}
+
+TEST(RelationProperties, OrderabilityPlacesEveryPairOfTypes) {
+  auto const values = Representatives();
+  ASSERT_FALSE(values.empty());
+  for (auto const &a : values) {
+    for (auto const &b : values) {
+      auto const order = orderability::Compare(a, b);
+      EXPECT_TRUE(std::is_lt(order) || std::is_gt(order) || order == std::weak_ordering::equivalent)
+          << "types " << static_cast<int>(a.type()) << " and " << static_cast<int>(b.type());
+    }
+  }
+}
+
+TEST(RelationProperties, OrderabilityIsAntisymmetricOverEveryType) {
+  auto const values = Representatives();
+  for (auto const &a : values) {
+    for (auto const &b : values) {
+      EXPECT_EQ(std::is_lt(orderability::Compare(a, b)), std::is_gt(orderability::Compare(b, a)))
+          << "types " << static_cast<int>(a.type()) << " and " << static_cast<int>(b.type());
+    }
+  }
+}
+
+TEST(RelationProperties, OrderabilityIsTransitiveOverEveryType) {
+  auto const values = Representatives();
+  for (auto const &a : values) {
+    for (auto const &b : values) {
+      if (!std::is_lt(orderability::Compare(a, b))) continue;
+      for (auto const &c : values) {
+        if (std::is_lt(orderability::Compare(b, c))) {
+          EXPECT_TRUE(std::is_lt(orderability::Compare(a, c)));
+        }
+      }
+    }
+  }
+}
+
+TEST(RelationProperties, EqualityAndEquivalenceAgreeWhereTheConditionHolds) {
+  auto const values = Representatives();
+  for (auto const &a : values) {
+    if (!relations::EqualityAgreesWithEquivalence(a)) continue;
+    for (auto const &b : values) {
+      if (!relations::EqualityAgreesWithEquivalence(b)) continue;
+      auto const by_equality = relations::equality::Equal(a, b);
+      ASSERT_FALSE(by_equality.IsNull()) << "equality left an answer open for types " << static_cast<int>(a.type())
+                                         << " and " << static_cast<int>(b.type())
+                                         << ", where the condition says the two relations agree";
+      EXPECT_EQ(by_equality.ValueBool(), TypedValue::BoolEqual{}(a, b));
+    }
+  }
+}
+
+TEST(RelationProperties, EveryTypeHashesConsistentlyWithEquivalence) {
+  for (auto const &value : Representatives()) {
+    auto const copy = value;
+    ASSERT_TRUE(TypedValue::BoolEqual{}(value, copy));
+    EXPECT_EQ(TypedValue::Hash{}(value), TypedValue::Hash{}(copy)) << "type " << static_cast<int>(value.type());
+  }
 }
 
 }  // namespace
