@@ -20,6 +20,7 @@
 #include <gtest/gtest.h>
 
 #include "query/relations/agreement.hpp"
+#include "query/relations/comparability.hpp"
 #include "query/relations/equivalence.hpp"
 #include "query/relations/orderability.hpp"
 
@@ -216,6 +217,45 @@ TEST(RelationAgreement, EquivalentValuesHashAlike) {
     ASSERT_TRUE(TypedValue::BoolEqual{}(a, b));
     EXPECT_EQ(TypedValue::Hash{}(a), TypedValue::Hash{}(b));
   }
+}
+
+// Comparability, which the four ordered comparisons each read. Asserted against
+// the relation rather than through the operators, so the two kinds of non-answer
+// it gives are told apart: `unordered`, which every comparison reads as false,
+// and nothing at all, which every comparison reads as Null.
+namespace comparability = memgraph::query::relations::comparability;
+
+TEST(Comparability, LeavesNaNUnorderedRatherThanUnanswered) {
+  auto const nan = TypedValue(std::numeric_limits<double>::quiet_NaN());
+  auto const order = comparability::Compare(nan, TypedValue(1.0));
+  ASSERT_TRUE(order.has_value()) << "a NaN is comparable, it just has no place in the order";
+  EXPECT_EQ(*order, std::partial_ordering::unordered);
+}
+
+TEST(Comparability, AnswersNothingForANullOperand) {
+  EXPECT_FALSE(comparability::Compare(TypedValue(), TypedValue(int64_t{1})).has_value());
+  EXPECT_FALSE(comparability::Compare(TypedValue(int64_t{1}), TypedValue()).has_value());
+  EXPECT_FALSE(comparability::Compare(TypedValue(), TypedValue()).has_value());
+}
+
+TEST(Comparability, AnswersNothingForUnlikeTypes) {
+  // Unlike orderability, which places every pair, comparability declines.
+  EXPECT_FALSE(comparability::Compare(TypedValue(int64_t{1}), TypedValue("a")).has_value());
+  EXPECT_FALSE(comparability::Compare(TypedValue(true), TypedValue(int64_t{1})).has_value());
+}
+
+TEST(Comparability, OrdersTheNumbersAgainstOneAnother) {
+  auto const order = comparability::Compare(TypedValue(int64_t{1}), TypedValue(1.5));
+  ASSERT_TRUE(order.has_value());
+  EXPECT_TRUE(std::is_lt(*order));
+}
+
+TEST(Comparability, OrdersListsElementByElement) {
+  auto const shorter = TypedValue(std::vector<TypedValue>{TypedValue(int64_t{1})});
+  auto const longer = TypedValue(std::vector<TypedValue>{TypedValue(int64_t{1}), TypedValue(int64_t{2})});
+  auto const order = comparability::Compare(shorter, longer);
+  ASSERT_TRUE(order.has_value());
+  EXPECT_TRUE(std::is_lt(*order)) << "a list that is the start of another comes first";
 }
 
 }  // namespace
