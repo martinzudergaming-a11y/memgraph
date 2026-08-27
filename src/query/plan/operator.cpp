@@ -436,9 +436,9 @@ inline void AbortCheck(ExecutionContext const &context) {
 }
 
 // A download runs to completion inside a single Pull, so the check above gets no chance to run while
-// it does. This hands the same decision to the transfer, which can only act on it if it is thrown:
-// the transfer has no way to interpret a returned reason, and a returned one would be discarded.
-// Each aborter is called from one thread only, which is what its counter requires.
+// it does. The transfer takes this one instead, which must signal by throwing: that is the only form
+// a transfer can act on. Each aborter is called from one thread only, which is what its counter
+// requires.
 auto MakeThrowingAborter(ExecutionContext const &context, std::size_t const check_every) -> std::function<void()> {
   return [counter = utils::ResettableCounter{check_every}, stopping_context = context.stopping_context]() {
     if (!counter()) return;

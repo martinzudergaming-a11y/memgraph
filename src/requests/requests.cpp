@@ -249,8 +249,7 @@ std::expected<void, DownloadError> DownloadToSink(const std::string &url, WriteS
     return {};
   }
 
-  // The caller stopped this deliberately, so report what it asked for rather than a download
-  // failure. Rethrowing here rather than from the callback keeps it out of libcurl's frames.
+  // The caller stopped this deliberately, so report what it asked for rather than a download failure.
   if (progress_data.abort_error_) {
     std::rethrow_exception(progress_data.abort_error_);
   }

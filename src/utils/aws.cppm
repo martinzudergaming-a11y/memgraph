@@ -220,8 +220,7 @@ auto GetS3ObjectOutcome(std::string_view uri, S3Config const &s3_config)
 }
 
 // Writes the object at `uri` into `sink` as the body arrives, so neither this function nor the SDK
-// ever holds the whole object. The default response stream buffers it in full, which is what the
-// overloads below do.
+// ever holds the whole object. The SDK's default response stream would collect it in full first.
 auto GetS3ObjectStreaming(std::string_view uri, S3Config const &s3_config, std::streambuf &sink)
     -> std::expected<void, S3Error> {
   GlobalS3APIManager::GetInstance();
@@ -252,9 +251,8 @@ auto GetS3ObjectStreaming(std::string_view uri, S3Config const &s3_config, std::
 
 // Writes the content of the S3 object from the uri into ostream
 // returns nullopt is all good, value of the error if something wrong
-// Note that on failure the stream may already hold part of the object, where the default response
-// stream would have left it untouched. Every caller treats an error as fatal and discards the
-// stream.
+// On failure the stream may already hold part of the object, so a caller must discard it rather than
+// use what is there.
 auto GetS3Object(std::string uri, S3Config const &s3_config, std::ostream &ostream) -> std::expected<void, S3Error> {
   auto *sink = ostream.rdbuf();
   if (sink == nullptr) {

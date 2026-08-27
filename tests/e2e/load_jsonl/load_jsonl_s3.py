@@ -44,8 +44,8 @@ def test_presigned_url_longer_than_a_path_component():
         ExpiresIn=3600,
     )
 
-    # A SigV4 query string is long enough on its own to carry the whole URL past the 255 bytes a
-    # filesystem allows in one path component, which is what makes this different from test_http_file.
+    # The parameters a signed URL carries are enough on their own to push its last path component
+    # past the length a filesystem allows for one.
     assert len(presigned_url.split("/")[-1]) > 255
 
     cursor = connect(host="localhost", port=7687).cursor()

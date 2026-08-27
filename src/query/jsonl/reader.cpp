@@ -174,8 +174,8 @@ class QueuedByteSource final : public ByteSource {
       : queue_{queued_blocks}, thread_{[this, transfer = std::move(transfer)]() { Run(transfer); }} {}
 
   ~QueuedByteSource() override {
-    // Refusing further blocks makes the sink short-change curl, which ends the transfer. Without it a
-    // reader that stops early would leave the thread blocked on a queue nobody is draining.
+    // Refusing further blocks makes the push fail, which is how a transfer is told to give up.
+    // Without it a reader that stops early would leave the thread blocked on a queue nobody drains.
     queue_.finish();
   }
 
@@ -185,9 +185,8 @@ class QueuedByteSource final : public ByteSource {
       if (offset_ == block_.size()) {
         offset_ = 0;
         block_.clear();
-        // Wait only for the first block. Handing back what has arrived keeps the parser producing
-        // rows, and so the query's abort check running, instead of stalling until the buffer is
-        // full: on a slow transfer that wait is what a cancel ends up queueing behind.
+        // Wait only for the first block. Handing back what has arrived keeps rows flowing instead of
+        // stalling until the buffer is full, which on a slow transfer is a wait a cancel sits behind.
         auto const got = taken == 0 ? queue_.pop(block_) : queue_.try_pop(block_);
         if (!got) break;
       }
@@ -295,8 +294,6 @@ struct JsonlReader::impl {
   }
 
  private:
-  // Downloads first where the source is remote. The download still goes to a file; only the parse is
-  // streamed at this point.
   auto OpenSource(std::optional<utils::S3Config> s3_cfg, std::function<void()> abort_check)
       -> std::unique_ptr<ByteSource> {
     constexpr auto url_matcher = ctre::starts_with<"(https?|ftp)://">;
@@ -335,7 +332,6 @@ struct JsonlReader::impl {
     return std::make_unique<FileByteSource>(uri_);
   }
 
-  // Reallocates the buffer, keeping the first `keep` bytes.
   void Resize(std::size_t size, std::size_t keep) {
     simdjson::padded_string resized{size};
     std::memcpy(resized.data(), buffer_.data(), keep);
@@ -374,7 +370,7 @@ struct JsonlReader::impl {
     auto const read_any = read > 0;
 
     // Either the source is spent, or what remains is a fragment it will never complete. A trailing
-    // fragment is dropped rather than reported, which is what parsing the whole file at once did.
+    // fragment is dropped rather than reported.
     if (filled_ == 0 || (!read_any && carry == filled_)) {
       return false;
     }

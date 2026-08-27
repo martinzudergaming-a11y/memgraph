@@ -673,7 +673,7 @@ ParquetReader::ParquetReader(utils::pmr::string const &uri, utils::S3Config s3_c
                                               std::move(abort_check));
           !downloaded) {
         // Thrown rather than returned: an arrow::Status has nowhere to carry whether trying again
-        // could help, and everything it is turned into afterwards is permanent.
+        // could help.
         memgraph::query::ThrowDownloadFailed(
             downloaded.error().Retryable(),
             fmt::format("Couldn't download file {}: {}", uri, downloaded.error().message));
