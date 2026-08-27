@@ -10,7 +10,8 @@
 // licenses/APL.txt.
 
 /// @file
-/// Equivalence: the relation DISTINCT and grouping read.
+/// Equivalence: one of the four relations openCypher defines over values, the
+/// one DISTINCT and grouping read.
 ///
 /// It differs from equality only over a Null, which it holds equivalent to a
 /// Null where equality answers Null and decides nothing. A container is walked

@@ -11,6 +11,11 @@
 
 /// @file
 /// Where equality and equivalence give the same answer.
+///
+/// The relations openCypher defines over values differ only over the values
+/// sitting outside them, a Null above all, and agree everywhere else. A
+/// structure built on one of them and asked a question belonging to another is
+/// sound exactly where they agree, which is what this answers.
 #pragma once
 
 #include "query/typed_value.hpp"

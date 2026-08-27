@@ -19,7 +19,9 @@
 
 #include <gtest/gtest.h>
 
-#include "query/value_relations.hpp"
+#include "query/relations/agreement.hpp"
+#include "query/relations/equivalence.hpp"
+#include "query/relations/orderability.hpp"
 
 namespace memgraph::query::tests {
 namespace {

@@ -28,8 +28,9 @@
 #include <string>
 #include <vector>
 
+#include "query/relations/equivalence.hpp"
+#include "query/relations/orderability.hpp"
 #include "query/typed_value.hpp"
-#include "query/value_relations.hpp"
 #include "utils/memory.hpp"
 
 namespace {

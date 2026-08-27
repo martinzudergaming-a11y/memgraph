@@ -20,7 +20,8 @@
 #include "utils/pmr/unordered_map.hpp"
 
 #include "absl/container/flat_hash_set.h"
-#include "query/value_relations.hpp"
+#include "query/relations/agreement.hpp"
+#include "query/relations/equivalence.hpp"
 #include "utils/frame_change_id.hpp"
 
 namespace memgraph::query {

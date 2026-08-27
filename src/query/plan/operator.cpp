@@ -38,7 +38,9 @@
 #include "flags/bolt.hpp"
 #include "memory/query_memory_control.hpp"
 #include "query/common.hpp"
+#include "query/relations/agreement.hpp"
 #include "query/relations/equivalence.hpp"
+#include "query/relations/orderability.hpp"
 #include "spdlog/spdlog.h"
 
 #include "flags/run_time_configurable.hpp"
