@@ -35,7 +35,6 @@ module;
 #include "utils/data_queue.hpp"
 #include "utils/exceptions.hpp"
 #include "utils/file.hpp"
-#include "utils/likely.hpp"
 
 module memgraph.query.jsonl.reader;
 
@@ -116,7 +115,9 @@ void IterateObject(simdjson::ondemand::object &obj, auto &out, memgraph::utils::
   for (auto &&field : obj) {
     std::string_view key_view;
     // Check for error
-    if (UNLIKELY(field.unescaped_key().get(key_view))) continue;
+    if (field.unescaped_key().get(key_view)) [[unlikely]] {
+      continue;
+    }
     // NOLINTNEXTLINE
     TypedValue::TString key{key_view, resource};
 
@@ -282,7 +283,7 @@ struct JsonlReader::impl {
 
   auto GetNextRow(Row &out) -> bool {
     while (true) {
-      if (LIKELY(parsed_ && it_ != docs_.end())) {
+      if (parsed_ && it_ != docs_.end()) [[likely]] {
         out.clear();
         auto obj = (*it_)->get_object().value();
         IterateObject(obj, out, resource_);
@@ -378,7 +379,7 @@ struct JsonlReader::impl {
     // The batch size is the buffer rather than what is in it: the parser reallocates its working
     // buffers whenever this differs from the previous call, and what a read returns varies. It is at
     // least what is in the buffer either way, which is what keeps the whole of it parsed as final.
-    if (UNLIKELY(parser_.iterate_many(buffer_.data(), filled_, buffer_.size()).get(docs_))) {
+    if (parser_.iterate_many(buffer_.data(), filled_, buffer_.size()).get(docs_)) [[unlikely]] {
       throw utils::BasicException("Failed to create iterator over documents for file {}", uri_);
     }
     it_ = docs_.begin();

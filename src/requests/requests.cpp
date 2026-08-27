@@ -31,7 +31,6 @@
 #include "spdlog/spdlog.h"
 #include "utils/counter.hpp"
 #include "utils/exceptions.hpp"
-#include "utils/likely.hpp"
 #include "utils/on_scope_exit.hpp"
 
 namespace memgraph::requests {
@@ -69,7 +68,7 @@ auto DownloadProgressCb(void *clientp, curl_off_t dltotal, curl_off_t dlnow, cur
   auto const now = std::chrono::steady_clock::now();
 
   // If not the first call, check whether it passed more than 10s between callbacks
-  if (LIKELY(data->last_tp_.has_value())) {
+  if (data->last_tp_.has_value()) [[likely]] {
     constexpr auto download_timeout = 10;
     // Steady clock guarantees this won't underflow
     if (now - *(data->last_tp_) > std::chrono::seconds{download_timeout}) {
