@@ -22,6 +22,7 @@
 #include <algorithm>
 #include <cstddef>
 
+#include "query/relations/equality.hpp"
 #include "query/typed_value.hpp"
 
 namespace memgraph::query::relations::equivalence {
@@ -75,7 +76,7 @@ inline bool Equivalent(const TypedValue &lhs, const TypedValue &rhs) {
     return false;
   }
 
-  TypedValue equality_result = lhs == rhs;
+  TypedValue equality_result = equality::Equal(lhs, rhs);
   DMG_ASSERT(equality_result.type() == TypedValue::Type::Bool || equality_result.type() == TypedValue::Type::Null,
              "Equality between two TypedValues must result in either Null or Bool");
   return equality_result.type() == TypedValue::Type::Bool && equality_result.ValueBool();
