@@ -9837,7 +9837,7 @@ class HashJoinCursor : public Cursor {
       // join condition is an equality that no Null can satisfy. Keying on a
       // value that holds one anywhere would pair rows whose condition is Null,
       // and such a row can never join with anything in any case.
-      if (!ContainsNull(left_value)) {
+      if (relations::EqualityAgreesWithEquivalence(left_value)) {
         hashtable_[left_value].emplace_back(frame.elems().begin(), frame.elems().end());
       }
     }

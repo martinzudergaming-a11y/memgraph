@@ -12,6 +12,8 @@
 #include <algorithm>
 #include <cmath>
 #include <limits>
+#include <map>
+#include <string>
 #include <vector>
 
 #include <gtest/gtest.h>
@@ -123,6 +125,77 @@ TEST(Orderability, SortsAMixedColumnWithoutRaising) {
   for (size_t i = 0; i != values.size(); ++i) {
     EXPECT_EQ(orderability::Compare(values[i], expected[i]), std::weak_ordering::equivalent) << "at index " << i;
   }
+}
+
+// The boundary between equality and equivalence.
+//
+// The two relations agree everywhere except over a Null, and three lookup
+// structures in the engine match by equivalence while being asked an equality
+// question. Whether they may answer is exactly whether the two agree for the
+// value in hand.
+
+/// Values carrying no Null anywhere, for which the two relations must agree.
+std::vector<TypedValue> Agreeing() {
+  auto map = std::map<std::string, TypedValue>{};
+  map.emplace("k", TypedValue(int64_t{1}));
+  return {
+      TypedValue(int64_t{1}),
+      TypedValue(1.0),
+      TypedValue("a"),
+      TypedValue(true),
+      TypedValue(std::vector<TypedValue>{TypedValue(int64_t{1}), TypedValue(int64_t{2})}),
+      TypedValue(std::move(map)),
+  };
+}
+
+/// Values carrying a Null somewhere, for which they need not.
+std::vector<TypedValue> Disagreeing() {
+  auto map = std::map<std::string, TypedValue>{};
+  map.emplace("k", TypedValue());
+  return {
+      TypedValue(),
+      TypedValue(std::vector<TypedValue>{TypedValue(int64_t{1}), TypedValue()}),
+      TypedValue(std::move(map)),
+      TypedValue(std::vector<TypedValue>{TypedValue(std::vector<TypedValue>{TypedValue()})}),
+  };
+}
+
+TEST(RelationAgreement, HoldsForAValueCarryingNoNull) {
+  for (auto const &value : Agreeing()) {
+    EXPECT_TRUE(relations::EqualityAgreesWithEquivalence(value));
+  }
+}
+
+TEST(RelationAgreement, FailsForAValueCarryingANullAnywhere) {
+  for (auto const &value : Disagreeing()) {
+    EXPECT_FALSE(relations::EqualityAgreesWithEquivalence(value));
+  }
+}
+
+TEST(RelationAgreement, WhereItHoldsTheTwoRelationsAnswerAlike) {
+  // The property the lookup structures rely on: given it, a set keyed by
+  // equivalence may answer a question asked by equality.
+  auto const values = Agreeing();
+  for (auto const &a : values) {
+    for (auto const &b : values) {
+      ASSERT_TRUE(relations::EqualityAgreesWithEquivalence(a) && relations::EqualityAgreesWithEquivalence(b));
+      auto const by_equality = a == b;
+      ASSERT_FALSE(by_equality.IsNull()) << "equality left an answer open where the two agree";
+      EXPECT_EQ(by_equality.ValueBool(), TypedValue::BoolEqual{}(a, b));
+    }
+  }
+}
+
+TEST(RelationAgreement, WhereItFailsTheTwoRelationsCanDisagree) {
+  // The case that makes the guard load-bearing rather than defensive: two lists
+  // alike but for a Null are equivalent, while equality cannot tell them apart
+  // and answers Null. A set keyed by equivalence would report a match here.
+  auto const lhs = TypedValue(std::vector<TypedValue>{TypedValue(int64_t{1}), TypedValue()});
+  auto const rhs = TypedValue(std::vector<TypedValue>{TypedValue(int64_t{1}), TypedValue()});
+
+  EXPECT_FALSE(relations::EqualityAgreesWithEquivalence(lhs));
+  EXPECT_TRUE(TypedValue::BoolEqual{}(lhs, rhs));
+  EXPECT_TRUE((lhs == rhs).IsNull());
 }
 
 }  // namespace

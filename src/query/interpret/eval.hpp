@@ -495,7 +495,7 @@ class ExpressionEvaluator : public ExpressionVisitor<TypedValue> {
         // asks by equality, which is three-valued. Where the two relations part
         // company the question falls through to the scan below, which compares
         // by equality one element at a time.
-        if (!cached_value.HasNullNestedInElement() && !ContainsNull(literal)) {
+        if (cached_value.CanAnswerEqualityFor(literal)) {
           if (cached_value.Contains(literal)) {
             return TypedValue(true, ctx_->memory);
           }

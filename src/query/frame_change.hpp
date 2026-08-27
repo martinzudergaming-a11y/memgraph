@@ -20,6 +20,7 @@
 #include "utils/pmr/unordered_map.hpp"
 
 #include "absl/container/flat_hash_set.h"
+#include "query/value_relations.hpp"
 #include "utils/frame_change_id.hpp"
 
 namespace memgraph::query {
@@ -62,7 +63,7 @@ struct CachedSet {
     }
     const auto &list = maybe_list.ValueList();
     for (const auto &element : list) {
-      has_nested_null_ = has_nested_null_ || (!element.IsNull() && ContainsNull(element));
+      has_nested_null_ = has_nested_null_ || (!element.IsNull() && !relations::EqualityAgreesWithEquivalence(element));
       cache_.insert(element);
     }
     return true;
@@ -75,15 +76,18 @@ struct CachedSet {
   // and which would otherwise have to evaluate the list expression again.
   auto const &Elements() const { return cache_; }
 
-  // Whether any element holds a Null inside a list or map of its own.
+  // Whether the set may answer an equality question about this value.
   //
-  // The set compares by equivalence, in which Null equals Null, so a caller
-  // asking an equality question has to know where the two relations part
-  // company. An element that is itself Null does not: nothing is equivalent to
-  // it but Null, and the caller can read that as equality's Null. A Null
-  // nested inside an element does, because equivalence calls two such
-  // containers equal where equality cannot tell them apart.
-  bool HasNullNestedInElement() const { return has_nested_null_; }
+  // Both halves of the condition are asked here rather than at the call site,
+  // since remembering one and forgetting the other reads as a working guard.
+  // The set itself is disqualified by an element holding a Null inside a list
+  // or map of its own, because equivalence calls two such containers equal
+  // where equality cannot tell them apart. An element that is itself Null does
+  // not disqualify it: nothing is equivalent to a Null but a Null, which the
+  // caller can read as equality's Null.
+  bool CanAnswerEqualityFor(TypedValue const &value) const {
+    return !has_nested_null_ && relations::EqualityAgreesWithEquivalence(value);
+  }
 
  private:
   bool has_nested_null_ = false;
