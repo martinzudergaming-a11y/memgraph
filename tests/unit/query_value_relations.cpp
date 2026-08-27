@@ -14,6 +14,7 @@
 #include <limits>
 #include <map>
 #include <string>
+#include <utility>
 #include <vector>
 
 #include <gtest/gtest.h>
@@ -196,6 +197,23 @@ TEST(RelationAgreement, WhereItFailsTheTwoRelationsCanDisagree) {
   EXPECT_FALSE(relations::EqualityAgreesWithEquivalence(lhs));
   EXPECT_TRUE(TypedValue::BoolEqual{}(lhs, rhs));
   EXPECT_TRUE((lhs == rhs).IsNull());
+}
+
+TEST(RelationAgreement, EquivalentValuesHashAlike) {
+  // The invariant pairing Hash with Equivalent, and the reason the two are
+  // declared together: a change to one that is not made to the other is silent
+  // until a lookup misses.
+  auto const pairs = std::vector<std::pair<TypedValue, TypedValue>>{
+      {TypedValue(int64_t{1}), TypedValue(int64_t{1})},
+      {TypedValue("a"), TypedValue("a")},
+      {TypedValue(), TypedValue()},
+      {TypedValue(std::vector<TypedValue>{TypedValue(int64_t{1}), TypedValue()}),
+       TypedValue(std::vector<TypedValue>{TypedValue(int64_t{1}), TypedValue()})},
+  };
+  for (auto const &[a, b] : pairs) {
+    ASSERT_TRUE(TypedValue::BoolEqual{}(a, b));
+    EXPECT_EQ(TypedValue::Hash{}(a), TypedValue::Hash{}(b));
+  }
 }
 
 }  // namespace
