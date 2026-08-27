@@ -21,6 +21,7 @@
 
 #include "query/exceptions.hpp"
 #include "query/fmt.hpp"
+#include "query/relations/comparability.hpp"
 #include "query/typed_value.hpp"
 // typed_value.hpp only forward-declares these two, and the ordering reads the
 // identity out of each.
@@ -28,6 +29,26 @@
 #include "query/virtual_node.hpp"
 
 namespace memgraph::query::relations {
+
+/**
+ * Orders two doubles totally, with NaN after every other value.
+ *
+ * Comparability leaves a NaN beside nothing, which is what `<=>` reports and
+ * what the ordered comparisons read as false. An order that has to place
+ * every value cannot leave it there, and openCypher puts NaN after positive
+ * infinity, so this is where that decision lives.
+ */
+inline std::weak_ordering CompareDoublesNaNLast(double a, double b) {
+  auto const order = a <=> b;
+  if (std::is_lt(order)) return std::weak_ordering::less;
+  if (std::is_gt(order)) return std::weak_ordering::greater;
+  if (order == std::partial_ordering::equivalent) return std::weak_ordering::equivalent;
+
+  // Unordered, so at least one of them is a NaN.
+  auto const a_is_nan = std::isnan(a);
+  if (a_is_nan && std::isnan(b)) return std::weak_ordering::equivalent;
+  return a_is_nan ? std::weak_ordering::greater : std::weak_ordering::less;
+}
 
 /// The total order behind ORDER BY, min and max.
 ///
@@ -42,7 +63,7 @@ namespace detail {
 
 /// Reads an ordering from a type that leaves no pair unordered as the total one
 /// it already is. Only sound for such a type; the two that are not, a double
-/// and a point, are placed by TypedValue::CompareDoublesNaNLast instead.
+/// and a point, are placed by CompareDoublesNaNLast instead.
 inline std::weak_ordering AlreadyTotal(std::partial_ordering order) {
   if (std::is_lt(order)) return std::weak_ordering::less;
   if (std::is_gt(order)) return std::weak_ordering::greater;
@@ -185,21 +206,21 @@ inline std::weak_ordering Compare(TypedValue const &a, TypedValue const &b) {
       // The two types that can hold a NaN, which has to be given a place here
       // rather than left beside nothing as comparability leaves it.
       case Double:
-        return TypedValue::CompareDoublesNaNLast(a.UnsafeValueDouble(), b.UnsafeValueDouble());
+        return CompareDoublesNaNLast(a.UnsafeValueDouble(), b.UnsafeValueDouble());
       case Point2d: {
         auto const &lhs = a.UnsafeValuePoint2d();
         auto const &rhs = b.UnsafeValuePoint2d();
         if (auto const order = lhs.crs() <=> rhs.crs(); order != 0) return order;
-        if (auto const order = TypedValue::CompareDoublesNaNLast(lhs.x(), rhs.x()); order != 0) return order;
-        return TypedValue::CompareDoublesNaNLast(lhs.y(), rhs.y());
+        if (auto const order = CompareDoublesNaNLast(lhs.x(), rhs.x()); order != 0) return order;
+        return CompareDoublesNaNLast(lhs.y(), rhs.y());
       }
       case Point3d: {
         auto const &lhs = a.UnsafeValuePoint3d();
         auto const &rhs = b.UnsafeValuePoint3d();
         if (auto const order = lhs.crs() <=> rhs.crs(); order != 0) return order;
-        if (auto const order = TypedValue::CompareDoublesNaNLast(lhs.x(), rhs.x()); order != 0) return order;
-        if (auto const order = TypedValue::CompareDoublesNaNLast(lhs.y(), rhs.y()); order != 0) return order;
-        return TypedValue::CompareDoublesNaNLast(lhs.z(), rhs.z());
+        if (auto const order = CompareDoublesNaNLast(lhs.x(), rhs.x()); order != 0) return order;
+        if (auto const order = CompareDoublesNaNLast(lhs.y(), rhs.y()); order != 0) return order;
+        return CompareDoublesNaNLast(lhs.z(), rhs.z());
       }
 
       case Bool:
@@ -214,8 +235,8 @@ inline std::weak_ordering Compare(TypedValue const &a, TypedValue const &b) {
         // Ordered by what they hold, which comparability orders them by too.
         // Between them the two cover every type this case admits, and none of
         // them holds a value that sits outside its own order.
-        if (auto const order = TypedValue::ComparePayload(a, b)) return detail::AlreadyTotal(*order);
-        return detail::AlreadyTotal(*TypedValue::ComparePayloadOrderOnly(a, b));
+        if (auto const order = comparability::ComparePayload(a, b)) return detail::AlreadyTotal(*order);
+        return detail::AlreadyTotal(*comparability::ComparePayloadOrderOnly(a, b));
     }
   }
 
@@ -226,9 +247,9 @@ inline std::weak_ordering Compare(TypedValue const &a, TypedValue const &b) {
   // The one rank two types share: an integer against a double, where the double
   // may again be a NaN.
   if (a.IsInt()) {
-    return TypedValue::CompareDoublesNaNLast(static_cast<double>(a.UnsafeValueInt()), b.UnsafeValueDouble());
+    return CompareDoublesNaNLast(static_cast<double>(a.UnsafeValueInt()), b.UnsafeValueDouble());
   }
-  return TypedValue::CompareDoublesNaNLast(a.UnsafeValueDouble(), static_cast<double>(b.UnsafeValueInt()));
+  return CompareDoublesNaNLast(a.UnsafeValueDouble(), static_cast<double>(b.UnsafeValueInt()));
 }
 
 }  // namespace orderability

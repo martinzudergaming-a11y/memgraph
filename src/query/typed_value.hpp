@@ -619,198 +619,14 @@ class TypedValue {
    */
   friend TypedValue operator!=(const TypedValue &a, const TypedValue &b) { return !(a == b); }
 
-  /**
-   * Where one value falls relative to another under comparability, the relation
-   * the four ordered comparisons below are each one reading of.
-   *
-   * The ordering is partial. `unordered` means the two have no order between
-   * them, which is what a NaN is, and all four comparisons are false for such a
-   * pair. Nothing at all is returned when the comparison cannot be made from
-   * what is known, which a Null operand and a pair of unlike types both are,
-   * and all four are then Null.
-   *
-   * @throw TypedValueException if neither value belongs to the ordering.
-   */
-  static std::optional<std::partial_ordering> Compare(const TypedValue &a, const TypedValue &b);
-
-  /**
-   * Orders two doubles totally, with NaN after every other value.
-   *
-   * Comparability leaves a NaN beside nothing, which is what `<=>` reports and
-   * what the ordered comparisons read as false. An order that has to place
-   * every value cannot leave it there, and openCypher puts NaN after positive
-   * infinity, so this is where that decision lives.
-   */
-  static std::weak_ordering CompareDoublesNaNLast(double a, double b) {
-    auto const order = a <=> b;
-    if (std::is_lt(order)) return std::weak_ordering::less;
-    if (std::is_gt(order)) return std::weak_ordering::greater;
-    if (order == std::partial_ordering::equivalent) return std::weak_ordering::equivalent;
-
-    // Unordered, so at least one of them is a NaN.
-    auto const a_is_nan = std::isnan(a);
-    if (a_is_nan && std::isnan(b)) return std::weak_ordering::equivalent;
-    return a_is_nan ? std::weak_ordering::greater : std::weak_ordering::less;
-  }
-
-  /**
-   * Orders two values of one type by what they hold, for the types
-   * comparability admits.
-   *
-   * Nothing is returned for a type it does not admit, which is every type that
-   * carries no order of its own plus the three orderability alone places; see
-   * ComparePayloadOrderOnly for those. Between them the two cover every type
-   * exactly once, so a type gains its ordering in one place only.
-   *
-   * The two values must be of the same type.
-   */
-  static std::optional<std::partial_ordering> ComparePayload(const TypedValue &a, const TypedValue &b) {
-    switch (a.type()) {
-      using enum Type;
-      case Bool:
-        return a.UnsafeValueBool() <=> b.UnsafeValueBool();
-      case Int:
-        return a.UnsafeValueInt() <=> b.UnsafeValueInt();
-      case Double:
-        return a.UnsafeValueDouble() <=> b.UnsafeValueDouble();
-      case String:
-        return a.UnsafeValueString() <=> b.UnsafeValueString();
-      case Date:
-        return a.UnsafeValueDate() <=> b.UnsafeValueDate();
-      case LocalTime:
-        return a.UnsafeValueLocalTime() <=> b.UnsafeValueLocalTime();
-      case LocalDateTime:
-        return a.UnsafeValueLocalDateTime() <=> b.UnsafeValueLocalDateTime();
-      case ZonedDateTime:
-        return a.UnsafeValueZonedDateTime() <=> b.UnsafeValueZonedDateTime();
-      case Duration:
-        return a.UnsafeValueDuration() <=> b.UnsafeValueDuration();
-
-      case Null:
-      case Enum:
-      case Point2d:
-      case Point3d:
-      case List:
-      case Map:
-      case Vertex:
-      case Edge:
-      case VirtualEdge:
-      case VirtualNode:
-      case Path:
-      case Graph:
-      case VirtualGraph:
-      case Function:
-        return std::nullopt;
-    }
-  }
-
-  /**
-   * Orders two values of one type by what they hold, for the types orderability
-   * places and comparability does not: an enum and the two points.
-   *
-   * Nothing is returned for every other type, which either belongs to
-   * ComparePayload or carries no order at all.
-   *
-   * The two values must be of the same type.
-   */
-  static std::optional<std::partial_ordering> ComparePayloadOrderOnly(const TypedValue &a, const TypedValue &b) {
-    switch (a.type()) {
-      using enum Type;
-      case Enum:
-        return a.UnsafeValueEnum() <=> b.UnsafeValueEnum();
-      case Point2d:
-        return a.UnsafeValuePoint2d() <=> b.UnsafeValuePoint2d();
-      case Point3d:
-        return a.UnsafeValuePoint3d() <=> b.UnsafeValuePoint3d();
-
-      case Null:
-      case Bool:
-      case Int:
-      case Double:
-      case String:
-      case Date:
-      case LocalTime:
-      case LocalDateTime:
-      case ZonedDateTime:
-      case Duration:
-      case List:
-      case Map:
-      case Vertex:
-      case Edge:
-      case VirtualEdge:
-      case VirtualNode:
-      case Path:
-      case Graph:
-      case VirtualGraph:
-      case Function:
-        return std::nullopt;
-    }
-  }
-
-  /**
-   * Compare TypedValues and return true, false or Null.
-   *
-   * Null is returned if either of the two values is Null.
-   * The resulting value uses the same MemoryResource as the left hand side
-   * argument.
-   *
-   * @throw TypedValueException if the values cannot be compared, i.e. they are
-   *        not either Null, numeric or a character string type.
-   */
-  friend TypedValue operator<(const TypedValue &a, const TypedValue &b) {
-    return FromComparison(a, Compare(a, b), [](auto order) { return std::is_lt(order); });
-  }
-
-  /**
-   * Compare TypedValues and return true, false or Null.
-   *
-   * Null is returned if either of the two values is Null.
-   * The resulting value uses the same MemoryResource as the left hand side
-   * argument.
-   *
-   * @throw TypedValueException if the values cannot be compared, i.e. they are
-   *        not either Null, numeric or a character string type.
-   */
-  friend TypedValue operator<=(const TypedValue &a, const TypedValue &b) {
-    return FromComparison(a, Compare(a, b), [](auto order) { return std::is_lteq(order); });
-  }
-
-  /**
-   * Compare TypedValues and return true, false or Null.
-   *
-   * Null is returned if either of the two values is Null.
-   * The resulting value uses the same MemoryResource as the left hand side
-   * argument.
-   *
-   * @throw TypedValueException if the values cannot be compared, i.e. they are
-   *        not either Null, numeric or a character string type.
-   */
-  friend TypedValue operator>(const TypedValue &a, const TypedValue &b) {
-    return FromComparison(a, Compare(a, b), [](auto order) { return std::is_gt(order); });
-  }
-
-  /**
-   * Compare TypedValues and return true, false or Null.
-   *
-   * Null is returned if either of the two values is Null.
-   * The resulting value uses the same MemoryResource as the left hand side
-   * argument.
-   *
-   * @throw TypedValueException if the values cannot be compared, i.e. they are
-   *        not either Null, numeric or a character string type.
-   */
-  friend TypedValue operator>=(const TypedValue &a, const TypedValue &b) {
-    return FromComparison(a, Compare(a, b), [](auto order) { return std::is_gteq(order); });
-  }
+  // Comparability, the relation these four read. Defined in
+  // query/relations/comparability.hpp so a caller reaches it without a call.
+  friend TypedValue operator<(const TypedValue &a, const TypedValue &b);
+  friend TypedValue operator<=(const TypedValue &a, const TypedValue &b);
+  friend TypedValue operator>(const TypedValue &a, const TypedValue &b);
+  friend TypedValue operator>=(const TypedValue &a, const TypedValue &b);
 
  private:
-  /** Reads a comparison the way one operator asks it, carrying `a`'s memory resource. */
-  template <typename Reading>
-  static TypedValue FromComparison(const TypedValue &a, std::optional<std::partial_ordering> order, Reading reading) {
-    if (!order) return TypedValue(a.alloc_);
-    return TypedValue(reading(*order), a.alloc_);
-  }
-
  public:
   // arithmetic operators
 
@@ -967,6 +783,20 @@ class TypedValueException : public utils::BasicException {
   using utils::BasicException::BasicException;
   SPECIALIZE_GET_EXCEPTION_NAME(TypedValueException)
 };
+
+/// Reads a number as a double, whichever of the two numeric types it is.
+///
+/// The value must be an Int or a Double.
+inline double ToDouble(const TypedValue &value) {
+  switch (value.type()) {
+    case TypedValue::Type::Int:
+      return static_cast<double>(value.ValueInt());
+    case TypedValue::Type::Double:
+      return value.ValueDouble();
+    default:
+      throw TypedValueException("Unsupported TypedValue::Type conversion to double");
+  }
+}
 
 constexpr bool is_canonical(TypedValue::Type type) {
   switch (type) {
