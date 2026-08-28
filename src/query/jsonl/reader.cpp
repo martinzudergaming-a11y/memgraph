@@ -33,9 +33,8 @@ module;
 #include "query/exceptions.hpp"
 #include "query/typed_value.hpp"
 #include "utils/byte_source.hpp"
-#include "utils/data_queue.hpp"
 #include "utils/exceptions.hpp"
-#include "utils/prefetched.hpp"
+#include "utils/queued_byte_source.hpp"
 
 module memgraph.query.jsonl.reader;
 
@@ -128,129 +127,6 @@ void IterateObject(simdjson::ondemand::object &obj, auto &out, memgraph::utils::
   }
 }
 
-// Supplies the bytes of a JSONL source in order, a chunk at a time.
-
-// Turns a transfer that pushes bytes into a source a reader can pull from, gathering what it is
-// handed into blocks of a known size. The thread, the queue and the failure channel belong to
-// Prefetched; what is left here is the byte bookkeeping.
-class QueuedByteSource final : public memgraph::utils::ByteSource {
- public:
-  /// Runs on the transfer's own thread. `push` returns false once the reader has stopped, which is
-  /// the signal to abandon the transfer.
-  using Push = std::function<bool(char const *, std::size_t)>;
-  using Transfer = std::function<void(Push const &)>;
-
-  static constexpr std::size_t kBlockBytes = 256U * 1024U;
-
-  QueuedByteSource(std::size_t queued_blocks, Transfer transfer)
-      : blocks_{queued_blocks,
-                [transfer = std::move(transfer)](auto const &push_block) { GatherIntoBlocks(transfer, push_block); }} {}
-
-  auto Read(char *out, std::size_t size) -> std::size_t override {
-    std::size_t taken = 0;
-    while (taken < size) {
-      if (offset_ == block_.size()) {
-        offset_ = 0;
-        block_.clear();
-        // Wait only for the first block. Handing back what has arrived keeps rows flowing instead of
-        // stalling until the buffer is full, which on a slow transfer is a wait a cancel sits behind.
-        auto const got = taken == 0 ? blocks_.Next(block_) : blocks_.TryNext(block_);
-        if (!got) break;
-      }
-      auto const take = std::min(size - taken, block_.size() - offset_);
-      std::memcpy(out + taken, block_.data() + offset_, take);
-      offset_ += take;
-      taken += take;
-    }
-    return taken;
-  }
-
- private:
-  // A source chooses how much it hands over at a time, and curl's is a good deal smaller than a
-  // parse chunk. Gathering writes into blocks of a known size makes the queue's depth mean a
-  // predictable number of bytes, and saves an allocation for every small write a source makes.
-  static void GatherIntoBlocks(Transfer const &transfer,
-                               memgraph::utils::Prefetched<std::vector<char>>::Push const &push_block) {
-    std::vector<char> gathered;
-    gathered.reserve(kBlockBytes);
-
-    auto const hand_over = [&gathered, &push_block]() {
-      if (gathered.empty()) return true;
-      auto const accepted = push_block(std::move(gathered));
-      gathered.clear();
-      gathered.reserve(kBlockBytes);
-      return accepted;
-    };
-
-    transfer([&gathered, &hand_over](char const *data, std::size_t size) {
-      while (size > 0) {
-        auto const take = std::min(size, kBlockBytes - gathered.size());
-        gathered.insert(gathered.end(), data, data + take);
-        data += take;
-        size -= take;
-        if (gathered.size() == kBlockBytes && !hand_over()) return false;
-      }
-      return true;
-    });
-    hand_over();
-  }
-
-  std::vector<char> block_;
-  std::size_t offset_{0};
-  // Declared last so everything the reading thread touches is constructed before that thread starts,
-  // and destroyed only after it has been joined.
-  memgraph::utils::Prefetched<std::vector<char>> blocks_;
-};
-
-// Lets the AWS SDK write its response body straight onto the queue. Only the write side is used, so
-// there is nothing to put back and nowhere to seek.
-class PushStreambuf final : public std::streambuf {
- public:
-  PushStreambuf(QueuedByteSource::Push push, std::function<void()> abort_check)
-      : push_{std::move(push)}, abort_check_{std::move(abort_check)} {}
-
-  /// Reports why the transfer ended, if the caller's check ended it. A refused write is how that
-  /// check reaches a library writing into this, so the transfer's own failure will say only that a
-  /// write was refused; this is the reason behind it and takes precedence. Call it before reporting
-  /// anything the transfer returned.
-  void RethrowIfStopped() {
-    if (stopped_) {
-      std::rethrow_exception(std::exchange(stopped_, nullptr));
-    }
-  }
-
- protected:
-  auto xsputn(char const *s, std::streamsize n) -> std::streamsize override {
-    if (n <= 0 || !KeepGoing()) return 0;
-    return push_(s, static_cast<std::size_t>(n)) ? n : 0;
-  }
-
-  auto overflow(int_type ch) -> int_type override {
-    if (traits_type::eq_int_type(ch, traits_type::eof())) return traits_type::not_eof(ch);
-    if (!KeepGoing()) return traits_type::eof();
-    auto const byte = traits_type::to_char_type(ch);
-    return push_(&byte, 1) ? ch : traits_type::eof();
-  }
-
- private:
-  // Refusing the write is the only way to stop a transfer that is driving this, so the reason is
-  // kept rather than thrown through the library doing the writing.
-  auto KeepGoing() -> bool {
-    if (!abort_check_) return true;
-    try {
-      abort_check_();
-    } catch (...) {
-      stopped_ = std::current_exception();
-      return false;
-    }
-    return true;
-  }
-
-  QueuedByteSource::Push push_;
-  std::function<void()> abort_check_;
-  std::exception_ptr stopped_;
-};
-
 // With blocks of a known size this is a read-ahead in bytes: enough to keep a transfer working while
 // a chunk is parsed, and small beside the source itself.
 constexpr std::size_t kQueuedBlocks = 4;
@@ -297,9 +173,10 @@ struct JsonlReader::impl {
     constexpr auto s3_matcher = ctre::starts_with<"s3://">;
 
     if (url_matcher(uri_)) {
-      return std::make_unique<QueuedByteSource>(
+      return std::make_unique<memgraph::utils::QueuedByteSource>(
           kQueuedBlocks,
-          [uri = uri_, abort_check = std::move(abort_check)](QueuedByteSource::Push const &push) mutable {
+          [uri = uri_,
+           abort_check = std::move(abort_check)](memgraph::utils::QueuedByteSource::Push const &push) mutable {
             auto const sink = [&push](char const *data, std::size_t size) -> std::size_t {
               return push(data, size) ? size : 0;
             };
@@ -317,10 +194,11 @@ struct JsonlReader::impl {
       if (auto const res = s3_cfg->Validate(); res.has_value()) {
         throw utils::BasicException(utils::AwsValidationErrorToStr(*res));
       }
-      return std::make_unique<QueuedByteSource>(
+      return std::make_unique<memgraph::utils::QueuedByteSource>(
           kQueuedBlocks,
-          [uri = uri_, config = *s3_cfg, abort_check = std::move(abort_check)](QueuedByteSource::Push const &push) {
-            PushStreambuf sink{push, abort_check};
+          [uri = uri_, config = *s3_cfg, abort_check = std::move(abort_check)](
+              memgraph::utils::QueuedByteSource::Push const &push) {
+            memgraph::utils::PushStreambuf sink{push, abort_check};
             auto const res = utils::GetS3ObjectStreaming(uri, config, sink);
             sink.RethrowIfStopped();
             if (!res.has_value()) {

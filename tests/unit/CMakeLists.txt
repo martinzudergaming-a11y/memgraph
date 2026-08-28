@@ -1372,3 +1372,8 @@ add_unit_test(logging
     SOURCES logging.cpp
     LINK_TARGETS gflags mg-flags
 )
+
+add_unit_test(utils_queued_byte_source
+    SOURCES utils_queued_byte_source.cpp
+    LINK_TARGETS mg-utils
+)
