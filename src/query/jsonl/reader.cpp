@@ -244,12 +244,18 @@ class QueuedByteSource final : public ByteSource {
 // there is nothing to put back and nowhere to seek.
 class PushStreambuf final : public std::streambuf {
  public:
-  PushStreambuf(QueuedByteSource::Push const &push, std::function<void()> const &abort_check)
-      : push_{push}, abort_check_{abort_check} {}
+  PushStreambuf(QueuedByteSource::Push push, std::function<void()> abort_check)
+      : push_{std::move(push)}, abort_check_{std::move(abort_check)} {}
 
-  /// What the caller's check threw, if it asked for the transfer to stop. Rethrowing this in
-  /// preference to the transfer's own failure is what reports the reason rather than a read error.
-  [[nodiscard]] auto Aborted() const -> std::exception_ptr { return aborted_; }
+  /// Reports why the transfer ended, if the caller's check ended it. A refused write is how that
+  /// check reaches a library writing into this, so the transfer's own failure will say only that a
+  /// write was refused; this is the reason behind it and takes precedence. Call it before reporting
+  /// anything the transfer returned.
+  void RethrowIfStopped() {
+    if (stopped_) {
+      std::rethrow_exception(std::exchange(stopped_, nullptr));
+    }
+  }
 
  protected:
   auto xsputn(char const *s, std::streamsize n) -> std::streamsize override {
@@ -265,22 +271,22 @@ class PushStreambuf final : public std::streambuf {
   }
 
  private:
-  // A short write is the only way to stop a transfer that is driving this, so the reason is kept
-  // here and the write refused rather than thrown through the library doing the writing.
+  // Refusing the write is the only way to stop a transfer that is driving this, so the reason is
+  // kept rather than thrown through the library doing the writing.
   auto KeepGoing() -> bool {
     if (!abort_check_) return true;
     try {
       abort_check_();
     } catch (...) {
-      aborted_ = std::current_exception();
+      stopped_ = std::current_exception();
       return false;
     }
     return true;
   }
 
-  QueuedByteSource::Push const &push_;
-  std::function<void()> const &abort_check_;
-  std::exception_ptr aborted_;
+  QueuedByteSource::Push push_;
+  std::function<void()> abort_check_;
+  std::exception_ptr stopped_;
 };
 
 // With blocks of a known size this is a read-ahead in bytes: enough to keep a transfer working while
@@ -354,9 +360,7 @@ struct JsonlReader::impl {
           [uri = uri_, config = *s3_cfg, abort_check = std::move(abort_check)](QueuedByteSource::Push const &push) {
             PushStreambuf sink{push, abort_check};
             auto const res = utils::GetS3ObjectStreaming(uri, config, sink);
-            if (auto const aborted = sink.Aborted()) {
-              std::rethrow_exception(aborted);
-            }
+            sink.RethrowIfStopped();
             if (!res.has_value()) {
               throw utils::BasicException(res.error().message);
             }
