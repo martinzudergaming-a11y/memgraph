@@ -7634,20 +7634,39 @@ class AggregateCursor : public Cursor {
   /** Checks if the given TypedValue is legal in MIN and MAX. If not
    * an appropriate exception is thrown. */
   void EnsureOkForMinMax(const TypedValue &value) const {
+    // These read the order, which places every value it is handed, so what they
+    // accept is what it can place. Naming each type rather than answering for
+    // the rest at once is what makes a type added later be considered here.
     switch (value.type()) {
-      case TypedValue::Type::Bool:
-      case TypedValue::Type::Int:
-      case TypedValue::Type::Double:
-      case TypedValue::Type::String:
-      case TypedValue::Type::Date:
-      case TypedValue::Type::LocalTime:
-      case TypedValue::Type::LocalDateTime:
-      case TypedValue::Type::ZonedDateTime:
+      using enum TypedValue::Type;
+      case Null:
+      case Bool:
+      case Int:
+      case Double:
+      case String:
+      case List:
+      case Map:
+      case Date:
+      case LocalTime:
+      case LocalDateTime:
+      case ZonedDateTime:
+      case Duration:
+      case Enum:
+      case Point2d:
+      case Point3d:
         return;
-      default:
-        throw QueryRuntimeException(
-            "Only boolean, numeric, string, and non-duration temporal values are allowed in MIN and MAX "
-            "aggregations.");
+
+      // A graph element is placed only by its identity, which is not an answer
+      // worth returning, and the last three the order has no place for at all.
+      case Vertex:
+      case Edge:
+      case Path:
+      case VirtualEdge:
+      case VirtualNode:
+      case Graph:
+      case VirtualGraph:
+      case Function:
+        throw QueryRuntimeException("Values of type {} are not allowed in MIN and MAX aggregations.", value.type());
     }
   }
 
