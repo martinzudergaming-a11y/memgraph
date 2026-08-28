@@ -22,7 +22,9 @@
 
 #include <gtest/gtest.h>
 
+#include "storage/v2/name_id_mapper.hpp"
 #include "storage/v2/point.hpp"
+#include "storage/v2/property_value.hpp"
 #include "storage/v2/temporal.hpp"
 
 #include "query/relations/agreement.hpp"
@@ -412,6 +414,60 @@ std::vector<TypedValue> Representatives() {
     if (auto value = Representative(type)) values.push_back(std::move(*value));
   }
   return values;
+}
+
+// The order a value is kept in and the order a query sorts by.
+//
+// An index is ordered by the first and a sort by the second, and a plan that
+// drops a sort because an index already returned its rows in order is sound
+// only while the two are one order. Nothing but this holds them together.
+
+/// One stored value of each type storage can hold, in no particular order.
+std::vector<memgraph::storage::PropertyValue> StoredValues() {
+  using memgraph::storage::PropertyValue;
+  auto list = PropertyValue::list_t{};
+  list.emplace_back(int64_t{1});
+  list.emplace_back(int64_t{2});
+  return {
+      PropertyValue(),
+      PropertyValue(false),
+      PropertyValue(true),
+      PropertyValue(int64_t{-3}),
+      PropertyValue(int64_t{7}),
+      PropertyValue(2.5),
+      PropertyValue(-1.0),
+      PropertyValue("a"),
+      PropertyValue("zz"),
+      PropertyValue(std::move(list)),
+      // One temporal type only. Storage carries all four under a single type and
+      // separates them by the enumeration they are declared in, while the query
+      // layer gives each its own place, so the two disagree about a column
+      // holding more than one of them. Sorting such a column through an index
+      // is the one case this test cannot yet be widened to cover.
+      PropertyValue(memgraph::storage::TemporalData{memgraph::storage::TemporalType::Date, 86'400'000'000}),
+      PropertyValue(memgraph::storage::TemporalData{memgraph::storage::TemporalType::Date, 172'800'000'000}),
+      PropertyValue(memgraph::storage::Point2d{Cartesian_2d, 1.0, 2.0}),
+      PropertyValue(memgraph::storage::Point3d{Cartesian_3d, 1.0, 2.0, 3.0}),
+  };
+}
+
+TEST(RelationProperties, AStoredValueAndAQueryValueAreKeptInOneOrder) {
+  auto const stored = StoredValues();
+  memgraph::storage::NameIdMapper mapper;
+
+  std::vector<TypedValue> converted;
+  converted.reserve(stored.size());
+  for (auto const &value : stored) converted.emplace_back(value, &mapper);
+
+  for (size_t i = 0; i != stored.size(); ++i) {
+    for (size_t j = 0; j != stored.size(); ++j) {
+      auto const by_storage = stored[i] <=> stored[j];
+      auto const by_query = orderability::Compare(converted[i], converted[j]);
+      EXPECT_EQ(by_storage, by_query)
+          << "the two layers place " << converted[i].type() << " and " << converted[j].type()
+          << " differently, so a sort dropped because an index supplied the order would be wrong";
+    }
+  }
 }
 
 TEST(RelationProperties, OrderabilityPlacesEveryPairOfTypes) {
