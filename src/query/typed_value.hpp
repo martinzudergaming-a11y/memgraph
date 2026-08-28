@@ -626,8 +626,6 @@ class TypedValue {
   friend TypedValue operator>(const TypedValue &a, const TypedValue &b);
   friend TypedValue operator>=(const TypedValue &a, const TypedValue &b);
 
- private:
- public:
   // arithmetic operators
 
   /**

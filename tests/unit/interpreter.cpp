@@ -953,6 +953,33 @@ TYPED_TEST(InterpreterTest, PropertyEqualityHoldingNullIndexedEquivalence) {
   EXPECT_EQ(both("n.prop IS NOT NULL"), 4);
 }
 
+// Cardinality estimation resolves each membership element to its own range. An element carrying
+// a Null resolves to an empty one, which holds no bounds, so the estimate has to pass over it
+// rather than read a bound that is not there.
+TYPED_TEST(InterpreterTest, PropertyInListHoldingNullIsEstimable) {
+  this->Interpret("CREATE INDEX ON :L(prop)");
+  this->Interpret("CREATE (:L {prop: 1}), (:L {prop: 2}), (:L {prop: 3})");
+  this->Interpret("CREATE (:U {prop: 1}), (:U {prop: 2}), (:U {prop: 3})");
+
+  auto count = [&](const std::string &query) {
+    auto stream = this->Interpret(query);
+    return static_cast<int64_t>(stream.GetResults().size());
+  };
+  auto both = [&](const std::string &predicate) {
+    auto const indexed = count("MATCH (n:L) WHERE " + predicate + " RETURN n");
+    auto const filtered = count("MATCH (n:U) WHERE " + predicate + " RETURN n");
+    EXPECT_EQ(indexed, filtered) << "index and filter disagree for " << predicate;
+    return filtered;
+  };
+
+  // A Null element decides nothing, so only the values beside it can match.
+  EXPECT_EQ(both("n.prop IN [1, null]"), 1);
+  EXPECT_EQ(both("n.prop IN [null, 2]"), 1);
+  EXPECT_EQ(both("n.prop IN [1, null, 2]"), 2);
+  EXPECT_EQ(both("n.prop IN [null]"), 0);
+  EXPECT_EQ(both("n.prop IN [null, null]"), 0);
+}
+
 // With an edge-type+property index, e.prop IN <list> unwinds the list into
 // per-element index lookups. Like the vertex path, this must stay
 // result-identical to the membership Filter: an edge matched by a duplicated
