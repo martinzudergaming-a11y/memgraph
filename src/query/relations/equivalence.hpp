@@ -20,6 +20,7 @@
 #pragma once
 
 #include <algorithm>
+#include <cmath>
 #include <cstddef>
 
 #include "query/relations/equality.hpp"
@@ -47,8 +48,15 @@ inline bool Equivalent(const TypedValue &lhs, const TypedValue &rhs) {
         return lhs.UnsafeValueBool() == rhs.UnsafeValueBool();
       case Int:
         return lhs.UnsafeValueInt() == rhs.UnsafeValueInt();
-      case Double:
-        return lhs.UnsafeValueDouble() == rhs.UnsafeValueDouble();
+      case Double: {
+        auto const lhs_value = lhs.UnsafeValueDouble();
+        auto const rhs_value = rhs.UnsafeValueDouble();
+        // Equivalence holds two values alike exactly where the order places
+        // them alike, and the order places every NaN together. IEEE equality
+        // separates them, itself included, so they are held here. The test is
+        // reached only once the values differ, which no pair of numbers does.
+        return lhs_value == rhs_value || (std::isnan(lhs_value) && std::isnan(rhs_value));
+      }
       case String:
         return lhs.UnsafeValueString() == rhs.UnsafeValueString();
       case List: {

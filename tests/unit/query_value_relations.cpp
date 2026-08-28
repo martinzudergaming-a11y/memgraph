@@ -36,6 +36,7 @@ namespace {
 
 using memgraph::query::TypedValue;
 namespace orderability = memgraph::query::relations::orderability;
+namespace equivalence = memgraph::query::relations::equivalence;
 
 /// The types orderability places, one value of each, written in the order the
 /// relation is meant to put them. Graph, VirtualGraph and Function are absent
@@ -183,6 +184,23 @@ TEST(RelationAgreement, FailsForAValueCarryingANullAnywhere) {
   }
 }
 
+TEST(RelationAgreement, FailsForAValueCarryingANaNAnywhere) {
+  // A NaN is the other value the relations part company over: equality reads it
+  // as different from itself, while the order and equivalence hold two of them
+  // alike. A structure keyed by the order cannot answer for one either.
+  auto const nan = std::numeric_limits<double>::quiet_NaN();
+  auto nested = std::map<std::string, TypedValue>{};
+  nested.emplace("k", TypedValue(nan));
+  std::vector<TypedValue> const carrying{
+      TypedValue(nan),
+      TypedValue(std::vector<TypedValue>{TypedValue(int64_t{1}), TypedValue(nan)}),
+      TypedValue(std::move(nested)),
+  };
+  for (auto const &value : carrying) {
+    EXPECT_FALSE(relations::EqualityAgreesWithEquivalence(value));
+  }
+}
+
 TEST(RelationAgreement, WhereItHoldsTheTwoRelationsAnswerAlike) {
   // The property the lookup structures rely on: given it, a set keyed by
   // equivalence may answer a question asked by equality.
@@ -224,6 +242,34 @@ TEST(RelationAgreement, EquivalentValuesHashAlike) {
     ASSERT_TRUE(TypedValue::BoolEqual{}(a, b));
     EXPECT_EQ(TypedValue::Hash{}(a), TypedValue::Hash{}(b));
   }
+}
+
+TEST(Equivalence, HoldsTwoNaNsEquivalent) {
+  auto const nan = TypedValue(std::numeric_limits<double>::quiet_NaN());
+  EXPECT_TRUE(equivalence::Equivalent(nan, nan));
+  EXPECT_FALSE(equivalence::Equivalent(nan, TypedValue(1.0)));
+}
+
+TEST(Equivalence, HoldsTwoNaNsInsideAContainerEquivalent) {
+  auto const nan = std::numeric_limits<double>::quiet_NaN();
+  auto const lhs = TypedValue(std::vector<TypedValue>{TypedValue(nan)});
+  auto const rhs = TypedValue(std::vector<TypedValue>{TypedValue(nan)});
+  EXPECT_TRUE(equivalence::Equivalent(lhs, rhs));
+}
+
+TEST(Equivalence, HoldsNaNsOfEitherSignEquivalentAndHashingAlike) {
+  // A NaN carries a sign, and dividing or rooting into one can produce either.
+  // Holding them equivalent obliges the hash to place them in one bucket, or a
+  // set keyed by the relation keeps both.
+  auto const positive = TypedValue(std::numeric_limits<double>::quiet_NaN());
+  auto const negative = TypedValue(-std::numeric_limits<double>::quiet_NaN());
+  EXPECT_TRUE(equivalence::Equivalent(positive, negative));
+  EXPECT_EQ(TypedValue::Hash{}(positive), TypedValue::Hash{}(negative));
+}
+
+TEST(Equivalence, SeparatesANaNFromANull) {
+  auto const nan = TypedValue(std::numeric_limits<double>::quiet_NaN());
+  EXPECT_FALSE(equivalence::Equivalent(nan, TypedValue()));
 }
 
 // Comparability, which the four ordered comparisons each read. Asserted against
@@ -415,6 +461,23 @@ TEST(RelationProperties, EqualityAndEquivalenceAgreeWhereTheConditionHolds) {
                                          << " and " << static_cast<int>(b.type())
                                          << ", where the condition says the two relations agree";
       EXPECT_EQ(by_equality.ValueBool(), TypedValue::BoolEqual{}(a, b));
+    }
+  }
+}
+
+TEST(RelationProperties, EquivalenceHoldsExactlyWhereOrderabilityPlacesTwoValuesAlike) {
+  auto values = Representatives();
+  ASSERT_FALSE(values.empty());
+  // The two values the relations are defined to treat differently from one
+  // another, which a representative per type does not reach.
+  values.emplace_back(std::numeric_limits<double>::quiet_NaN());
+  values.emplace_back(std::vector<TypedValue>{TypedValue(std::numeric_limits<double>::quiet_NaN())});
+
+  for (auto const &a : values) {
+    for (auto const &b : values) {
+      auto const same_place = std::is_eq(orderability::Compare(a, b));
+      EXPECT_EQ(same_place, equivalence::Equivalent(a, b))
+          << "orderability and equivalence disagree about " << a.type() << " against " << b.type();
     }
   }
 }

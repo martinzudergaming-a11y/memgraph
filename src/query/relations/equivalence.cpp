@@ -36,6 +36,11 @@ size_t Hash(const TypedValue &value) {
     case TypedValue::Type::Int:
       return std::hash<int64_t>{}(value.ValueInt());
     case TypedValue::Type::Double: {
+      // Every NaN is equivalent to every other, whatever sign and payload it
+      // carries, so all of them have to reach one bucket. A hash of the value
+      // would separate them and a set would then hold what the relation calls
+      // one value twice.
+      if (std::isnan(value.ValueDouble())) return 2'147'483'647;
       // Store whole number doubles as int hashes to be consistent with
       // TypedValue equality in which (2.0 == 2) returns true
       const double double_value = std::trunc(value.ValueDouble());
