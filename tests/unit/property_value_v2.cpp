@@ -18,6 +18,7 @@
 #include "storage/v2/name_id_mapper.hpp"
 #include "storage/v2/property_constants.hpp"
 #include "storage/v2/property_value.hpp"
+#include "storage/v2/property_value_utils.hpp"
 #include "storage/v2/temporal.hpp"
 #include "utils/small_vector.hpp"
 
@@ -1092,6 +1093,19 @@ TEST(PropertyValue, ExternalPropertyValueToPropertyValue) {
 // pair holding a NaN, which IEEE leaves unordered against everything including
 // itself. Left unanswered it would place an entry where no later search could
 // find it, so a NaN is ordered after every number and alongside another NaN.
+TEST(PropertyValue, ARangeOverTheNumbersStopsBelowTheNaNs) {
+  // Every comparison against a NaN is false, so a range built from one of them
+  // must not reach a NaN, even though a NaN sorts among the numbers rather than
+  // above the type.
+  auto const bound = memgraph::storage::UpperBoundForType(memgraph::storage::PropertyValueType::Double);
+  ASSERT_TRUE(bound.has_value());
+  auto const nan = memgraph::storage::PropertyValue(std::numeric_limits<double>::quiet_NaN());
+  EXPECT_FALSE(memgraph::storage::IsValueIncludedByUpperBound(nan, bound));
+  EXPECT_TRUE(memgraph::storage::IsValueIncludedByUpperBound(memgraph::storage::PropertyValue(1.0), bound));
+  EXPECT_TRUE(memgraph::storage::IsValueIncludedByUpperBound(
+      memgraph::storage::PropertyValue(std::numeric_limits<double>::infinity()), bound));
+}
+
 TEST(PropertyValue, NaNIsOrderedAfterEveryNumber) {
   using memgraph::storage::PropertyValue;
   auto const nan = PropertyValue(std::numeric_limits<double>::quiet_NaN());

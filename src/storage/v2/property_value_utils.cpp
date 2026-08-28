@@ -41,10 +41,11 @@ auto UpperBoundForType(PropertyValueType type) -> std::optional<utils::Bound<Pro
     case PropertyValue::Type::Int:
     case PropertyValue::Type::Double:
       // Both integers and doubles are treated as the same type in
-      // `PropertyValue` and they are interleaved when sorted. A null sorts
-      // directly above them and a composite index does hold one, so the range
-      // has to stop short of it rather than take it for another number.
-      return utils::MakeBoundExclusive(PropertyValue{});
+      // `PropertyValue` and they are interleaved when sorted. The range stops
+      // below the NaNs, which sort above every other number: a range is built
+      // from a comparison, and every comparison against a NaN is false. They in
+      // turn sort below a null, which a composite index does hold.
+      return utils::MakeBoundExclusive(kSmallestNaN);
     case PropertyValue::Type::Null:
       return utils::MakeBoundExclusive(kSmallestVectorIndexId);
     case PropertyValue::Type::VectorIndexId:
