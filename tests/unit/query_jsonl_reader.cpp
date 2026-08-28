@@ -77,6 +77,30 @@ class JsonlReaderTest : public ::testing::Test {
   fs::path dir_;
 };
 
+TEST_F(JsonlReaderTest, NumbersKeepTheirTypeAndValue) {
+  // A big integer does not fit int64, so it is carried through as the raw token rather than being
+  // narrowed to something that is no longer the number in the file.
+  auto const path = WriteFile("numbers.jsonl",
+                              R"({"i": 42, "neg": -7, "d": 1.5, "big": 123456789012345678901234567890})"
+                              "\n");
+
+  auto *resource = std::pmr::new_delete_resource();
+  memgraph::query::JsonlReader reader{path, std::nullopt, resource, {}, kTinyChunk};
+  memgraph::query::Row row{resource};
+  ASSERT_TRUE(reader.GetNextRow(row));
+
+  ASSERT_TRUE(row.find("i")->second.IsInt());
+  EXPECT_EQ(row.find("i")->second.ValueInt(), 42);
+  ASSERT_TRUE(row.find("neg")->second.IsInt());
+  EXPECT_EQ(row.find("neg")->second.ValueInt(), -7);
+  ASSERT_TRUE(row.find("d")->second.IsDouble());
+  EXPECT_DOUBLE_EQ(row.find("d")->second.ValueDouble(), 1.5);
+  ASSERT_TRUE(row.find("big")->second.IsString());
+  EXPECT_EQ(row.find("big")->second.ValueString(), "123456789012345678901234567890");
+
+  EXPECT_FALSE(reader.GetNextRow(row));
+}
+
 TEST_F(JsonlReaderTest, EveryDocumentIsParsedWhenTheChunkIsSmallerThanTheFile) {
   auto const path = WriteFile("many.jsonl", Documents(10));
 

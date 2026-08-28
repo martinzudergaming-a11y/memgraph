@@ -375,7 +375,10 @@ struct JsonlReader::impl {
       return false;
     }
 
-    if (UNLIKELY(parser_.iterate_many(buffer_.data(), filled_, filled_).get(docs_))) {
+    // The batch size is the buffer rather than what is in it: the parser reallocates its working
+    // buffers whenever this differs from the previous call, and what a read returns varies. It is at
+    // least what is in the buffer either way, which is what keeps the whole of it parsed as final.
+    if (UNLIKELY(parser_.iterate_many(buffer_.data(), filled_, buffer_.size()).get(docs_))) {
       throw utils::BasicException("Failed to create iterator over documents for file {}", uri_);
     }
     it_ = docs_.begin();
