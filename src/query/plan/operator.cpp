@@ -428,7 +428,7 @@ struct TypedValueVectorEqual {
     MG_ASSERT(left.size() == right.size(),
               "TypedValueVector comparison should only be done over vectors "
               "of the same size");
-    return std::equal(left.begin(), left.end(), right.begin(), TypedValue::BoolEqual{});
+    return std::equal(left.begin(), left.end(), right.begin(), relations::equivalence::KeyEqual{});
   }
 };
 
@@ -7016,7 +7016,8 @@ class AggregateCursor : public Cursor {
   // aggregation map. The vectors in an AggregationValue contain one element for
   // each aggregation in this LogicalOp.
   struct CompactAggregationValue {
-    using TSet = utils::pmr::unordered_set<TypedValue, TypedValue::Hash, TypedValue::BoolEqual>;
+    using TSet =
+        utils::pmr::unordered_set<TypedValue, relations::equivalence::Hasher, relations::equivalence::KeyEqual>;
     // Per-slot real-vertex-gid → canonical-synthetic-gid map for DERIVE aggregation.
     // Empty for non-DERIVE slots.
     using DeriveDedup = utils::pmr::unordered_map<storage::Gid, storage::Gid>;
@@ -9875,8 +9876,8 @@ class HashJoinCursor : public Cursor {
   const HashJoin &self_;
   const UniqueCursorPtr left_op_cursor_;
   const UniqueCursorPtr right_op_cursor_;
-  utils::pmr::unordered_map<TypedValue, utils::pmr::vector<utils::pmr::vector<TypedValue>>, TypedValue::Hash,
-                            TypedValue::BoolEqual>
+  utils::pmr::unordered_map<TypedValue, utils::pmr::vector<utils::pmr::vector<TypedValue>>,
+                            relations::equivalence::Hasher, relations::equivalence::KeyEqual>
       hashtable_;
   utils::pmr::vector<TypedValue> right_op_frame_;
   utils::pmr::vector<utils::pmr::vector<TypedValue>>::iterator left_op_frame_it_;

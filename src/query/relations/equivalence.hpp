@@ -28,6 +28,14 @@
 
 namespace memgraph::query::relations::equivalence {
 
+/// The two a set or a map keyed by this relation is built with.
+///
+/// A structure names them where it is declared, which is the only place the
+/// choice between the four relations is visible: reaching for the standard
+/// equality instead would silently key it by a different one.
+using Hasher = TypedValue::Hash;
+using KeyEqual = TypedValue::BoolEqual;
+
 /// Whether two values are equivalent.
 inline bool Equivalent(const TypedValue &lhs, const TypedValue &rhs) {
   // Equivalence differs from equality only in holding Null equivalent to Null,
