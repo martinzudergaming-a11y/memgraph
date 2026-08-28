@@ -1013,6 +1013,102 @@ TYPED_TEST(InterpreterTest, EdgePropertyEqualityHoldingNullIndexedEquivalence) {
   EXPECT_EQ(both("e.prop IS NOT NULL"), 2);
 }
 
+// An index provides an order only if that order is the one ORDER BY defines. A scan that reads its
+// index's order may stand in for a sort only where the two agree, so an indexed label and a bare one
+// holding the same values have to return the same sequence, and the same window of it.
+TYPED_TEST(InterpreterTest, OrderByThroughAnIndexMatchesTheSort) {
+  // The value order this checks is the in-memory index's; the disk backend keys
+  // on label, property and gid rather than on the value.
+  if constexpr (std::is_same_v<TypeParam, memgraph::storage::DiskStorage>) {
+    return;
+  }
+
+  auto const values = std::string{"['str', true, 7, 1.5, 'abc', false, 3]"};
+  this->Interpret("UNWIND " + values + " AS v CREATE (:OrdL {prop: v})");
+  // :U holds the same values with no index, so it answers through a sort.
+  this->Interpret("UNWIND " + values + " AS v CREATE (:OrdU {prop: v})");
+  this->Interpret("CREATE INDEX ON :OrdL(prop)");
+
+  // An index is filled in the background, so a read issued straight after it is
+  // created can be planned against one that holds nothing yet. Wait for it to
+  // hold what it will hold before reading through it.
+  auto await_index = [&](const std::string &label, int64_t expected) {
+    for (int attempt = 0; attempt != 500; ++attempt) {
+      auto info = this->Interpret("SHOW INDEX INFO");
+      for (const auto &row : info.GetResults()) {
+        if (row.size() < 4 || !row.at(1).IsString() || !row.at(3).IsInt()) continue;
+        if (row.at(1).ValueString() == label && row.at(3).ValueInt() == expected) return true;
+      }
+    }
+    return false;
+  };
+
+  ASSERT_TRUE(await_index("OrdL", 7)) << "the index never held every value";
+
+  auto order = [&](const std::string &label, const std::string &tail) {
+    auto stream = this->Interpret("MATCH (n:" + label + ") WHERE n.prop IS NOT NULL WITH n ORDER BY n.prop " + tail +
+                                  " RETURN toString(n.prop)");
+    std::vector<std::string> out;
+    for (const auto &row : stream.GetResults()) out.push_back(row.at(0).ValueString());
+    return out;
+  };
+  auto both = [&](const std::string &tail) {
+    EXPECT_EQ(order("OrdL", tail), order("OrdU", tail)) << "index order and sort order differ for " << tail;
+  };
+
+  both("");
+  both("LIMIT 3");
+  both("SKIP 2");
+  both("DESC");
+}
+
+// A NaN is a value like any other once stored: an index has to be able to find it again, place it
+// where the sort places it, and let an aggregation see it.
+TYPED_TEST(InterpreterTest, NanValuedPropertyIsReachableThroughItsIndex) {
+  // The value order this checks is the in-memory index's; the disk backend keys
+  // on label, property and gid rather than on the value.
+  if constexpr (std::is_same_v<TypeParam, memgraph::storage::DiskStorage>) {
+    return;
+  }
+
+  this->Interpret("UNWIND [1.0, 2.0, 3.0] AS v CREATE (:NanL {prop: v}), (:NanU {prop: v})");
+  this->Interpret("CREATE (:NanL {prop: sqrt(-1)}), (:NanU {prop: sqrt(-1)})");
+  this->Interpret("CREATE INDEX ON :NanL(prop)");
+
+  // An index is filled in the background, so a read issued straight after it is
+  // created can be planned against one that holds nothing yet. Wait for it to
+  // hold what it will hold before reading through it.
+  auto await_index = [&](const std::string &label, int64_t expected) {
+    for (int attempt = 0; attempt != 500; ++attempt) {
+      auto info = this->Interpret("SHOW INDEX INFO");
+      for (const auto &row : info.GetResults()) {
+        if (row.size() < 4 || !row.at(1).IsString() || !row.at(3).IsInt()) continue;
+        if (row.at(1).ValueString() == label && row.at(3).ValueInt() == expected) return true;
+      }
+    }
+    return false;
+  };
+
+  ASSERT_TRUE(await_index("NanL", 4)) << "the index never held every value";
+
+  auto one = [&](const std::string &query) {
+    auto stream = this->Interpret(query);
+    return stream.GetResults().at(0).at(0).ValueInt();
+  };
+  auto text = [&](const std::string &query) {
+    auto stream = this->Interpret(query);
+    return stream.GetResults().at(0).at(0).ValueString();
+  };
+
+  // The index holds four entries and must yield all four.
+  EXPECT_EQ(one("MATCH (n:NanL) WHERE n.prop IS NOT NULL RETURN count(*)"),
+            one("MATCH (n:NanU) WHERE n.prop IS NOT NULL RETURN count(*)"));
+
+  // An aggregation reading the index must see what the scan sees.
+  EXPECT_EQ(text("MATCH (n:NanL) WHERE n.prop IS NOT NULL RETURN toString(max(n.prop))"),
+            text("MATCH (n:NanU) WHERE n.prop IS NOT NULL RETURN toString(max(n.prop))"));
+}
+
 // With an edge-type+property index, e.prop IN <list> unwinds the list into
 // per-element index lookups. Like the vertex path, this must stay
 // result-identical to the membership Filter: an edge matched by a duplicated
