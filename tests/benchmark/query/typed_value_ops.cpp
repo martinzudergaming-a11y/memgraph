@@ -142,6 +142,21 @@ void CompareStrings(benchmark::State &state) {
   state.SetItemsProcessed(state.iterations() * 4);
 }
 
+// `a > b` between two values of unlike types, which answers Null. Reaching that answer means
+// establishing that each type belongs to the ordering at all, and a string is the type where asking
+// that question the wrong way costs its whole length.
+void CompareUnlikeTypes(benchmark::State &state) {
+  auto const lhs = TypedValue{std::string{"a fairly long region name to compare against"}, Mem()};
+  auto const rhs = TypedValue{int64_t{499}, Mem()};
+  for (auto _ : state) {
+    benchmark::DoNotOptimize(lhs > rhs);
+    benchmark::DoNotOptimize(lhs < rhs);
+    benchmark::DoNotOptimize(lhs >= rhs);
+    benchmark::DoNotOptimize(lhs <= rhs);
+  }
+  state.SetItemsProcessed(state.iterations() * 4);
+}
+
 // The four ordered comparisons apart from one another. Measuring them together lets a change that
 // speeds one up and slows another down read as no change at all.
 void Greater(benchmark::State &state, std::string_view what) {
@@ -315,6 +330,7 @@ BENCHMARK(SortMixedColumn)->Unit(benchmark::kNanosecond);
 
 BENCHMARK(CompareNumbers)->Unit(benchmark::kNanosecond);
 BENCHMARK(CompareStrings)->Unit(benchmark::kNanosecond);
+BENCHMARK(CompareUnlikeTypes)->Unit(benchmark::kNanosecond);
 
 }  // namespace
 

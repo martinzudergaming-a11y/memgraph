@@ -223,20 +223,28 @@ inline std::weak_ordering Compare(TypedValue const &a, TypedValue const &b) {
         return CompareDoublesNaNLast(lhs.z(), rhs.z());
       }
 
+      // Ordered by what they hold, which comparability orders them by too. Each
+      // names its type so the comparison is reached from this switch rather
+      // than from a second one, and none of them holds a value that sits
+      // outside its own order.
       case Bool:
+        return detail::AlreadyTotal(comparability::ComparePayloadOf<Bool>(a, b));
       case Int:
+        return detail::AlreadyTotal(comparability::ComparePayloadOf<Int>(a, b));
       case String:
+        return detail::AlreadyTotal(comparability::ComparePayloadOf<String>(a, b));
       case Date:
+        return detail::AlreadyTotal(comparability::ComparePayloadOf<Date>(a, b));
       case LocalTime:
+        return detail::AlreadyTotal(comparability::ComparePayloadOf<LocalTime>(a, b));
       case LocalDateTime:
+        return detail::AlreadyTotal(comparability::ComparePayloadOf<LocalDateTime>(a, b));
       case ZonedDateTime:
+        return detail::AlreadyTotal(comparability::ComparePayloadOf<ZonedDateTime>(a, b));
       case Duration:
+        return detail::AlreadyTotal(comparability::ComparePayloadOf<Duration>(a, b));
       case Enum:
-        // Ordered by what they hold, which comparability orders them by too.
-        // Between them the two cover every type this case admits, and none of
-        // them holds a value that sits outside its own order.
-        if (auto const order = comparability::ComparePayload(a, b)) return detail::AlreadyTotal(*order);
-        return detail::AlreadyTotal(*comparability::ComparePayloadOrderOnly(a, b));
+        return detail::AlreadyTotal(comparability::ComparePayloadOf<Enum>(a, b));
     }
   }
 

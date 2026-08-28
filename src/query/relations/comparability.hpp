@@ -28,6 +28,90 @@
 
 namespace memgraph::query::relations::comparability {
 
+template <TypedValue::Type>
+inline constexpr bool kNoPayloadOrder = false;
+
+/**
+ * Orders two values of one named type by what they hold.
+ *
+ * The type is a template argument, so a caller whose own switch has already
+ * selected it reaches the comparison without a second dispatch. Every type that
+ * carries an order of its own has that order written here once, and the two
+ * functions below are the runtime dispatch onto these.
+ *
+ * The two values must be of type T.
+ */
+template <TypedValue::Type T>
+inline std::partial_ordering ComparePayloadOf(const TypedValue &a, const TypedValue &b) {
+  using enum TypedValue::Type;
+  if constexpr (T == Bool) {
+    return a.UnsafeValueBool() <=> b.UnsafeValueBool();
+  } else if constexpr (T == Int) {
+    return a.UnsafeValueInt() <=> b.UnsafeValueInt();
+  } else if constexpr (T == Double) {
+    return a.UnsafeValueDouble() <=> b.UnsafeValueDouble();
+  } else if constexpr (T == String) {
+    return a.UnsafeValueString() <=> b.UnsafeValueString();
+  } else if constexpr (T == Date) {
+    return a.UnsafeValueDate() <=> b.UnsafeValueDate();
+  } else if constexpr (T == LocalTime) {
+    return a.UnsafeValueLocalTime() <=> b.UnsafeValueLocalTime();
+  } else if constexpr (T == LocalDateTime) {
+    return a.UnsafeValueLocalDateTime() <=> b.UnsafeValueLocalDateTime();
+  } else if constexpr (T == ZonedDateTime) {
+    return a.UnsafeValueZonedDateTime() <=> b.UnsafeValueZonedDateTime();
+  } else if constexpr (T == Duration) {
+    return a.UnsafeValueDuration() <=> b.UnsafeValueDuration();
+  } else if constexpr (T == Enum) {
+    return a.UnsafeValueEnum() <=> b.UnsafeValueEnum();
+  } else if constexpr (T == Point2d) {
+    return a.UnsafeValuePoint2d() <=> b.UnsafeValuePoint2d();
+  } else if constexpr (T == Point3d) {
+    return a.UnsafeValuePoint3d() <=> b.UnsafeValuePoint3d();
+  } else {
+    static_assert(kNoPayloadOrder<T>, "This type carries no order of its own");
+  }
+}
+
+/**
+ * Whether comparability places values of a type at all.
+ *
+ * This is the same set ComparePayload answers for. Neither switch names a
+ * default, so a type added to the enumeration fails to compile in both rather
+ * than silently gaining an answer in one.
+ */
+inline bool Admits(TypedValue::Type type) {
+  switch (type) {
+    using enum TypedValue::Type;
+    case Bool:
+    case Int:
+    case Double:
+    case String:
+    case Date:
+    case LocalTime:
+    case LocalDateTime:
+    case ZonedDateTime:
+    case Duration:
+      return true;
+
+    case Null:
+    case Enum:
+    case Point2d:
+    case Point3d:
+    case List:
+    case Map:
+    case Vertex:
+    case Edge:
+    case VirtualEdge:
+    case VirtualNode:
+    case Path:
+    case Graph:
+    case VirtualGraph:
+    case Function:
+      return false;
+  }
+}
+
 /**
  * Orders two values of one type by what they hold, for the types
  * comparability admits.
@@ -43,23 +127,23 @@ inline std::optional<std::partial_ordering> ComparePayload(const TypedValue &a, 
   switch (a.type()) {
     using enum TypedValue::Type;
     case Bool:
-      return a.UnsafeValueBool() <=> b.UnsafeValueBool();
+      return ComparePayloadOf<Bool>(a, b);
     case Int:
-      return a.UnsafeValueInt() <=> b.UnsafeValueInt();
+      return ComparePayloadOf<Int>(a, b);
     case Double:
-      return a.UnsafeValueDouble() <=> b.UnsafeValueDouble();
+      return ComparePayloadOf<Double>(a, b);
     case String:
-      return a.UnsafeValueString() <=> b.UnsafeValueString();
+      return ComparePayloadOf<String>(a, b);
     case Date:
-      return a.UnsafeValueDate() <=> b.UnsafeValueDate();
+      return ComparePayloadOf<Date>(a, b);
     case LocalTime:
-      return a.UnsafeValueLocalTime() <=> b.UnsafeValueLocalTime();
+      return ComparePayloadOf<LocalTime>(a, b);
     case LocalDateTime:
-      return a.UnsafeValueLocalDateTime() <=> b.UnsafeValueLocalDateTime();
+      return ComparePayloadOf<LocalDateTime>(a, b);
     case ZonedDateTime:
-      return a.UnsafeValueZonedDateTime() <=> b.UnsafeValueZonedDateTime();
+      return ComparePayloadOf<ZonedDateTime>(a, b);
     case Duration:
-      return a.UnsafeValueDuration() <=> b.UnsafeValueDuration();
+      return ComparePayloadOf<Duration>(a, b);
 
     case Null:
     case Enum:
@@ -92,11 +176,11 @@ inline std::optional<std::partial_ordering> ComparePayloadOrderOnly(const TypedV
   switch (a.type()) {
     using enum TypedValue::Type;
     case Enum:
-      return a.UnsafeValueEnum() <=> b.UnsafeValueEnum();
+      return ComparePayloadOf<Enum>(a, b);
     case Point2d:
-      return a.UnsafeValuePoint2d() <=> b.UnsafeValuePoint2d();
+      return ComparePayloadOf<Point2d>(a, b);
     case Point3d:
-      return a.UnsafeValuePoint3d() <=> b.UnsafeValuePoint3d();
+      return ComparePayloadOf<Point3d>(a, b);
 
     case Null:
     case Bool:
@@ -165,12 +249,7 @@ inline std::optional<std::partial_ordering> Compare(const TypedValue &a, const T
 
   // Unlike types. A Null still answers Null, and a pair the ordering has no
   // place for at all still raises, but a pair merely unlike does neither.
-  // Whether the ordering places a value's type at all. ComparePayload answers
-  // for exactly the types it does, so asking it about a value against itself is
-  // that question.
-  auto const admitted = [](const TypedValue &value) {
-    return value.IsNull() || ComparePayload(value, value).has_value();
-  };
+  auto const admitted = [](const TypedValue &value) { return value.IsNull() || Admits(value.type()); };
   if (!admitted(a) || !admitted(b)) {
     if (is_canonical(a.type()) || is_canonical(b.type())) return std::nullopt;
     throw TypedValueException("Invalid 'less' operand types({} + {})", a.type(), b.type());
