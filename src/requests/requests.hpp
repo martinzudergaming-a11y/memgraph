@@ -46,16 +46,6 @@ void Init();
 bool RequestPostJson(const std::string &url, const nlohmann::json &data, int timeout_in_seconds = 10,
                      std::atomic<bool> const *abort_flag = nullptr);
 
-/**
- * This functions sends a GET request to the given `url` and writes the response
- * to the given `path`.
- *
- * @param url url to which to send the request
- * @param file utils::FileUniquePtr= unique_ptr<FILE> with custom fclose deleter
- * @param connection_timeout the timeout that should be used when making the request. The default timeout of 0 would use
- * built-in connection timeout of 300s.
- * @return bool true if the request was successful, false otherwise.
- */
 /// Why a download did not deliver the whole body.
 enum class DownloadFailure : uint8_t {
   /// Could not reach the server, or lost it part way through.
@@ -84,6 +74,8 @@ struct DownloadError {
   }
 };
 
+/// Sends a GET request to `url` and writes the response body into `file`, which is closed when the
+/// call returns. Reports why the body was not delivered in full.
 std::expected<void, DownloadError> CreateAndDownloadFile(const std::string &url, utils::FileUniquePtr file,
                                                          uint64_t connection_timeout,
                                                          std::function<void()> abort_check = nullptr);
@@ -101,8 +93,8 @@ using WriteSink = std::function<size_t(char const *, size_t)>;
  *        transfer, which is how a reader that has stopped consuming brings the download to an end.
  * @param connection_timeout the timeout that should be used when making the request. The default
  *        timeout of 0 would use built-in connection timeout of 300s.
- * @param abort_check called periodically while the transfer is in progress
- * @return bool true if the whole body was delivered
+ * @param abort_check called periodically while the transfer is in progress, and signals by throwing
+ * @return nothing if the whole body was delivered, otherwise why it was not
  */
 std::expected<void, DownloadError> DownloadToSink(const std::string &url, WriteSink const &write,
                                                   uint64_t connection_timeout,

@@ -194,8 +194,6 @@ bool RequestPostJson(const std::string &url, const nlohmann::json &data, int tim
   return true;
 }
 
-// File will be destroyed when it goes out of scope by calling std::fclose.
-// Clients are responsible for deleting the file if the downnload fails
 std::expected<void, DownloadError> CreateAndDownloadFile(const std::string &url, utils::FileUniquePtr file,
                                                          uint64_t const connection_timeout,
                                                          std::function<void()> abort_check) {
