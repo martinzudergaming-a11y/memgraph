@@ -1380,7 +1380,10 @@ std::optional<storage::PropertyValue> EvaluateExpressionToPropertyValue(Expressi
   ExpressionEvaluator evaluator = ExpressionEvaluator{&frame, context, view, nullptr, &context.number_of_hops};
 
   auto value = expression->Accept(evaluator);
-  if (value.IsNull()) {
+  // An index matches by equivalence, so it can answer an equality question only where the two
+  // relations agree. A value that is a Null, or carries one anywhere, leaves equality undecided
+  // for every entry, and no lookup can settle it.
+  if (!relations::EqualityAgreesWithEquivalence(value)) {
     return std::nullopt;
   }
   if (!value.IsPropertyValue()) {

@@ -980,6 +980,39 @@ TYPED_TEST(InterpreterTest, PropertyInListHoldingNullIsEstimable) {
   EXPECT_EQ(both("n.prop IN [null, null]"), 0);
 }
 
+// The edge indexes answer an equality question the same way the vertex ones do, and are subject to
+// the same condition: a sought value carrying a Null is one the index cannot settle.
+TYPED_TEST(InterpreterTest, EdgePropertyEqualityHoldingNullIndexedEquivalence) {
+  // Edge indexes are only supported on in-memory storage.
+  if constexpr (std::is_same_v<TypeParam, memgraph::storage::DiskStorage>) {
+    return;
+  }
+
+  this->Interpret("CREATE EDGE INDEX ON :R(prop)");
+  this->Interpret("CREATE ()-[:R {prop: [1, null]}]->(), ()-[:R {prop: [1, 2]}]->()");
+  // :S carries the same values with no index, so it answers through the Filter.
+  this->Interpret("CREATE ()-[:S {prop: [1, null]}]->(), ()-[:S {prop: [1, 2]}]->()");
+
+  auto count = [&](const std::string &query) {
+    auto stream = this->Interpret(query);
+    return static_cast<int64_t>(stream.GetResults().size());
+  };
+  auto both = [&](const std::string &predicate) {
+    auto const indexed = count("MATCH ()-[e:R]->() WHERE " + predicate + " RETURN e");
+    auto const filtered = count("MATCH ()-[e:S]->() WHERE " + predicate + " RETURN e");
+    EXPECT_EQ(indexed, filtered) << "edge index and filter disagree for " << predicate;
+    return filtered;
+  };
+
+  EXPECT_EQ(both("e.prop = [1, null]"), 0);
+  EXPECT_EQ(both("e.prop = [[null]]"), 0);
+  EXPECT_EQ(both("e.prop IN [[1, null]]"), 0);
+
+  // A sought value holding no Null is answered alike by both relations.
+  EXPECT_EQ(both("e.prop = [1, 2]"), 1);
+  EXPECT_EQ(both("e.prop IS NOT NULL"), 2);
+}
+
 // With an edge-type+property index, e.prop IN <list> unwinds the list into
 // per-element index lookups. Like the vertex path, this must stay
 // result-identical to the membership Filter: an edge matched by a duplicated
