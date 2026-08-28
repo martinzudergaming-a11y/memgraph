@@ -32,6 +32,7 @@ module;
 
 #include "query/exceptions.hpp"
 #include "query/typed_value.hpp"
+#include "utils/byte_source.hpp"
 #include "utils/data_queue.hpp"
 #include "utils/exceptions.hpp"
 #include "utils/file.hpp"
@@ -129,49 +130,11 @@ void IterateObject(simdjson::ondemand::object &obj, auto &out, memgraph::utils::
 }
 
 // Supplies the bytes of a JSONL source in order, a chunk at a time.
-class ByteSource {
- public:
-  ByteSource() = default;
-  ByteSource(ByteSource const &) = delete;
-  auto operator=(ByteSource const &) -> ByteSource & = delete;
-  ByteSource(ByteSource &&) = delete;
-  auto operator=(ByteSource &&) -> ByteSource & = delete;
-  virtual ~ByteSource() = default;
-
-  /// Reads into `out` and returns how many bytes were read, which may be fewer than `size` even
-  /// though more is still to come. Blocks only while there is nothing at all to return. Zero means
-  /// the source is exhausted.
-  virtual auto Read(char *out, std::size_t size) -> std::size_t = 0;
-};
-
-class FileByteSource final : public ByteSource {
- public:
-  explicit FileByteSource(std::string path) : path_{std::move(path)}, stream_{path_, std::ios::binary} {
-    if (!stream_.is_open()) {
-      throw memgraph::utils::BasicException("Couldn't open file {}", path_);
-    }
-  }
-
-  auto Read(char *out, std::size_t size) -> std::size_t override {
-    stream_.read(out, static_cast<std::streamsize>(size));
-    // A failed read reports nothing read, which is indistinguishable from the end of the file. Left
-    // alone it would end the load early and call the result complete.
-    if (stream_.bad()) {
-      throw memgraph::utils::BasicException("Failed to read file {}", path_);
-    }
-    return static_cast<std::size_t>(stream_.gcount());
-  }
-
- private:
-  // Declared before the stream, which is opened from it.
-  std::string path_;
-  std::ifstream stream_;
-};
 
 // Turns a transfer that pushes bytes into a source a reader can pull from, gathering what it is
 // handed into blocks of a known size. The thread, the queue and the failure channel belong to
 // Prefetched; what is left here is the byte bookkeeping.
-class QueuedByteSource final : public ByteSource {
+class QueuedByteSource final : public memgraph::utils::ByteSource {
  public:
   /// Runs on the transfer's own thread. `push` returns false once the reader has stopped, which is
   /// the signal to abandon the transfer.
@@ -330,7 +293,7 @@ struct JsonlReader::impl {
 
  private:
   auto OpenSource(std::optional<utils::S3Config> s3_cfg, std::function<void()> abort_check)
-      -> std::unique_ptr<ByteSource> {
+      -> std::unique_ptr<memgraph::utils::ByteSource> {
     constexpr auto url_matcher = ctre::starts_with<"(https?|ftp)://">;
     constexpr auto s3_matcher = ctre::starts_with<"s3://">;
 
@@ -367,7 +330,7 @@ struct JsonlReader::impl {
           });
     }
 
-    return std::make_unique<FileByteSource>(uri_);
+    return std::make_unique<memgraph::utils::FileByteSource>(uri_);
   }
 
   void Resize(std::size_t size, std::size_t keep) {
@@ -434,7 +397,7 @@ struct JsonlReader::impl {
   simdjson::ondemand::document_stream docs_;
   simdjson::ondemand::document_stream::iterator it_;
   // Declared last so a source that runs a thread is shut down before the parse state it feeds.
-  std::unique_ptr<ByteSource> source_;
+  std::unique_ptr<memgraph::utils::ByteSource> source_;
 };
 
 JsonlReader::JsonlReader(std::string file, std::optional<utils::S3Config> s3_cfg, std::pmr::memory_resource *resource,

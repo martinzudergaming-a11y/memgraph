@@ -643,6 +643,11 @@ add_unit_test(utils_prefetched
     LINK_TARGETS mg-utils
 )
 
+add_unit_test(utils_byte_source
+    SOURCES utils_byte_source.cpp
+    LINK_TARGETS mg-utils
+)
+
 add_unit_test(utils_async_timer
     SOURCES utils_async_timer.cpp
     LINK_TARGETS mg-utils
