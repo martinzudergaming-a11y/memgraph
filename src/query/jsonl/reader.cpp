@@ -14,12 +14,15 @@ module;
 #include <algorithm>
 #include <cstddef>
 #include <cstring>
-#include <filesystem>
+#include <exception>
 #include <fstream>
 #include <functional>
 #include <memory>
+#include <streambuf>
 #include <string>
+#include <thread>
 #include <utility>
+#include <vector>
 
 #include "ctre.hpp"
 #include "flags/run_time_configurable.hpp"
@@ -28,6 +31,7 @@ module;
 #include "spdlog/spdlog.h"
 
 #include "query/typed_value.hpp"
+#include "utils/data_queue.hpp"
 #include "utils/exceptions.hpp"
 #include "utils/file.hpp"
 #include "utils/likely.hpp"
@@ -152,6 +156,91 @@ class FileByteSource final : public ByteSource {
   std::ifstream stream_;
 };
 
+// Bridges a transfer that pushes its bytes to a reader that pulls them. The transfer runs on its own
+// thread and blocks once the queue is full, so it cannot outrun the parser.
+class QueuedByteSource final : public ByteSource {
+ public:
+  /// Runs on the transfer's own thread. `push` returns false once the reader has stopped, which is
+  /// the signal to abandon the transfer.
+  using Push = std::function<bool(char const *, std::size_t)>;
+  using Transfer = std::function<void(Push const &)>;
+
+  QueuedByteSource(std::size_t queued_blocks, Transfer transfer)
+      : queue_{queued_blocks}, thread_{[this, transfer = std::move(transfer)]() { Run(transfer); }} {}
+
+  ~QueuedByteSource() override {
+    // Refusing further blocks makes the sink short-change curl, which ends the transfer. Without it a
+    // reader that stops early would leave the thread blocked on a queue nobody is draining.
+    queue_.finish();
+  }
+
+  auto Read(char *out, std::size_t size) -> std::size_t override {
+    std::size_t taken = 0;
+    while (taken < size) {
+      if (offset_ == block_.size()) {
+        offset_ = 0;
+        block_.clear();
+        if (!queue_.pop(block_)) break;
+      }
+      auto const take = std::min(size - taken, block_.size() - offset_);
+      std::memcpy(out + taken, block_.data() + offset_, take);
+      offset_ += take;
+      taken += take;
+    }
+
+    // finish() happens-before pop() reporting the queue drained, so a failure recorded before it is
+    // visible here without further synchronization.
+    if (taken == 0 && error_) {
+      std::rethrow_exception(error_);
+    }
+    return taken;
+  }
+
+ private:
+  void Run(Transfer const &transfer) {
+    try {
+      transfer(
+          [this](char const *data, std::size_t size) { return queue_.push(std::vector<char>{data, data + size}); });
+    } catch (...) {
+      error_ = std::current_exception();
+    }
+    queue_.finish();
+  }
+
+  memgraph::utils::DataQueue<std::vector<char>> queue_;
+  std::vector<char> block_;
+  std::size_t offset_{0};
+  std::exception_ptr error_;
+  // Declared last so it is joined before anything the thread touches is destroyed.
+  std::jthread thread_;
+};
+
+// Lets the AWS SDK write its response body straight onto the queue. Only the write side is used, so
+// there is nothing to put back and nowhere to seek.
+class PushStreambuf final : public std::streambuf {
+ public:
+  explicit PushStreambuf(QueuedByteSource::Push const &push) : push_{push} {}
+
+ protected:
+  auto xsputn(char const *s, std::streamsize n) -> std::streamsize override {
+    if (n <= 0) return 0;
+    return push_(s, static_cast<std::size_t>(n)) ? n : 0;
+  }
+
+  auto overflow(int_type ch) -> int_type override {
+    if (traits_type::eq_int_type(ch, traits_type::eof())) return traits_type::not_eof(ch);
+    auto const byte = traits_type::to_char_type(ch);
+    return push_(&byte, 1) ? ch : traits_type::eof();
+  }
+
+ private:
+  QueuedByteSource::Push const &push_;
+};
+
+// Enough to keep the transfer busy while a chunk is being parsed, without buffering a meaningful
+// amount of the body.
+constexpr std::size_t kQueuedBlocks = 4;
+
 }  // namespace
 
 namespace memgraph::query {
@@ -192,21 +281,18 @@ struct JsonlReader::impl {
     constexpr auto url_matcher = ctre::starts_with<"(https?|ftp)://">;
     constexpr auto s3_matcher = ctre::starts_with<"s3://">;
 
-    auto const build_base_path = [&]() -> std::filesystem::path {
-      return std::filesystem::path{"/tmp"} / std::filesystem::path{uri_}.filename();
-    };
-
     if (url_matcher(uri_)) {
-      auto [new_path, file] = utils::CreateUniqueDownloadFile(build_base_path());
-
-      if (!requests::CreateAndDownloadFile(uri_,
-                                           std::move(file),
-                                           memgraph::flags::run_time::GetFileDownloadConnTimeoutSec(),
-                                           std::move(abort_check))) {
-        utils::DeleteFile(new_path);
-        throw utils::BasicException("Failed to download file {}", uri_);
-      }
-      return OpenDownloaded(new_path);
+      return std::make_unique<QueuedByteSource>(
+          kQueuedBlocks,
+          [uri = uri_, abort_check = std::move(abort_check)](QueuedByteSource::Push const &push) mutable {
+            auto const sink = [&push](char const *data, std::size_t size) -> std::size_t {
+              return push(data, size) ? size : 0;
+            };
+            if (!requests::DownloadToSink(
+                    uri, sink, memgraph::flags::run_time::GetFileDownloadConnTimeoutSec(), std::move(abort_check))) {
+              throw utils::BasicException("Failed to download file {}", uri);
+            }
+          });
     }
 
     if (s3_matcher(uri_)) {
@@ -214,23 +300,16 @@ struct JsonlReader::impl {
       if (auto const res = s3_cfg->Validate(); res.has_value()) {
         throw utils::BasicException(utils::AwsValidationErrorToStr(*res));
       }
-      auto const new_path = utils::CreateUniqueDownloadFile(build_base_path()).first;
-      if (auto const res = utils::GetS3Object(uri_, *s3_cfg, new_path.string()); !res.has_value()) {
-        utils::DeleteFile(new_path);
-        throw utils::BasicException(res.error().message);
-      }
-      return OpenDownloaded(new_path);
+      return std::make_unique<QueuedByteSource>(
+          kQueuedBlocks, [uri = uri_, config = *s3_cfg](QueuedByteSource::Push const &push) {
+            PushStreambuf sink{push};
+            if (auto const res = utils::GetS3ObjectStreaming(uri, config, sink); !res.has_value()) {
+              throw utils::BasicException(res.error().message);
+            }
+          });
     }
 
     return std::make_unique<FileByteSource>(uri_);
-  }
-
-  // The open descriptor keeps the content readable, so the name is no longer needed and a failure
-  // later on cannot leave the download behind.
-  static auto OpenDownloaded(std::filesystem::path const &path) -> std::unique_ptr<ByteSource> {
-    auto source = std::make_unique<FileByteSource>(path.string());
-    utils::DeleteFile(path);
-    return source;
   }
 
   // Carries the trailing partial document to the front of the buffer, tops the buffer up from the
