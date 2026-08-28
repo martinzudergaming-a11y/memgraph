@@ -638,6 +638,11 @@ add_unit_test(query_jsonl_reader
     LINK_TARGETS mg-query
 )
 
+add_unit_test(utils_prefetched
+    SOURCES utils_prefetched.cpp
+    LINK_TARGETS mg-utils
+)
+
 add_unit_test(utils_async_timer
     SOURCES utils_async_timer.cpp
     LINK_TARGETS mg-utils

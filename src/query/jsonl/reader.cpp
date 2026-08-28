@@ -35,6 +35,7 @@ module;
 #include "utils/data_queue.hpp"
 #include "utils/exceptions.hpp"
 #include "utils/file.hpp"
+#include "utils/prefetched.hpp"
 
 module memgraph.query.jsonl.reader;
 
@@ -167,8 +168,9 @@ class FileByteSource final : public ByteSource {
   std::ifstream stream_;
 };
 
-// Bridges a transfer that pushes its bytes to a reader that pulls them. The transfer runs on its own
-// thread and blocks once the queue is full, so it cannot outrun the parser.
+// Turns a transfer that pushes bytes into a source a reader can pull from, gathering what it is
+// handed into blocks of a known size. The thread, the queue and the failure channel belong to
+// Prefetched; what is left here is the byte bookkeeping.
 class QueuedByteSource final : public ByteSource {
  public:
   /// Runs on the transfer's own thread. `push` returns false once the reader has stopped, which is
@@ -179,13 +181,8 @@ class QueuedByteSource final : public ByteSource {
   static constexpr std::size_t kBlockBytes = 256U * 1024U;
 
   QueuedByteSource(std::size_t queued_blocks, Transfer transfer)
-      : queue_{queued_blocks}, thread_{[this, transfer = std::move(transfer)]() { Run(transfer); }} {}
-
-  ~QueuedByteSource() override {
-    // Refusing further blocks makes the push fail, which is how a transfer is told to give up.
-    // Without it a reader that stops early would leave the thread blocked on a queue nobody drains.
-    queue_.finish();
-  }
+      : blocks_{queued_blocks,
+                [transfer = std::move(transfer)](auto const &push_block) { GatherIntoBlocks(transfer, push_block); }} {}
 
   auto Read(char *out, std::size_t size) -> std::size_t override {
     std::size_t taken = 0;
@@ -195,7 +192,7 @@ class QueuedByteSource final : public ByteSource {
         block_.clear();
         // Wait only for the first block. Handing back what has arrived keeps rows flowing instead of
         // stalling until the buffer is full, which on a slow transfer is a wait a cancel sits behind.
-        auto const got = taken == 0 ? queue_.pop(block_) : queue_.try_pop(block_);
+        auto const got = taken == 0 ? blocks_.Next(block_) : blocks_.TryNext(block_);
         if (!got) break;
       }
       auto const take = std::min(size - taken, block_.size() - offset_);
@@ -203,55 +200,44 @@ class QueuedByteSource final : public ByteSource {
       offset_ += take;
       taken += take;
     }
-
-    // finish() happens-before pop() reporting the queue drained, so a failure recorded before it is
-    // visible here without further synchronization.
-    if (taken == 0 && error_) {
-      std::rethrow_exception(error_);
-    }
     return taken;
   }
 
  private:
-  void Run(Transfer const &transfer) {
-    // A source chooses how much it hands over at a time, and curl's is a good deal smaller than a
-    // parse chunk. Gathering writes into blocks of a known size makes the queue's depth mean a
-    // predictable number of bytes, and saves an allocation for every small write a source makes.
+  // A source chooses how much it hands over at a time, and curl's is a good deal smaller than a
+  // parse chunk. Gathering writes into blocks of a known size makes the queue's depth mean a
+  // predictable number of bytes, and saves an allocation for every small write a source makes.
+  static void GatherIntoBlocks(Transfer const &transfer,
+                               memgraph::utils::Prefetched<std::vector<char>>::Push const &push_block) {
     std::vector<char> gathered;
     gathered.reserve(kBlockBytes);
 
-    auto const hand_over = [this, &gathered]() {
+    auto const hand_over = [&gathered, &push_block]() {
       if (gathered.empty()) return true;
-      auto const accepted = queue_.push(std::move(gathered));
+      auto const accepted = push_block(std::move(gathered));
       gathered.clear();
       gathered.reserve(kBlockBytes);
       return accepted;
     };
 
-    try {
-      transfer([&gathered, &hand_over](char const *data, std::size_t size) {
-        while (size > 0) {
-          auto const take = std::min(size, kBlockBytes - gathered.size());
-          gathered.insert(gathered.end(), data, data + take);
-          data += take;
-          size -= take;
-          if (gathered.size() == kBlockBytes && !hand_over()) return false;
-        }
-        return true;
-      });
-      hand_over();
-    } catch (...) {
-      error_ = std::current_exception();
-    }
-    queue_.finish();
+    transfer([&gathered, &hand_over](char const *data, std::size_t size) {
+      while (size > 0) {
+        auto const take = std::min(size, kBlockBytes - gathered.size());
+        gathered.insert(gathered.end(), data, data + take);
+        data += take;
+        size -= take;
+        if (gathered.size() == kBlockBytes && !hand_over()) return false;
+      }
+      return true;
+    });
+    hand_over();
   }
 
-  memgraph::utils::DataQueue<std::vector<char>> queue_;
   std::vector<char> block_;
   std::size_t offset_{0};
-  std::exception_ptr error_;
-  // Declared last so it is joined before anything the thread touches is destroyed.
-  std::jthread thread_;
+  // Declared last so everything the reading thread touches is constructed before that thread starts,
+  // and destroyed only after it has been joined.
+  memgraph::utils::Prefetched<std::vector<char>> blocks_;
 };
 
 // Lets the AWS SDK write its response body straight onto the queue. Only the write side is used, so
