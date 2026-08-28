@@ -86,34 +86,33 @@ DownloadTempFile::~DownloadTempFile() {
   }
 }
 
-auto DownloadTempFile::OpenStream() -> FileUniquePtr {
+auto DownloadTempFile::OpenStream() -> std::expected<FileUniquePtr, std::error_code> {
   // The stream gets a descriptor of its own so that a writer which closes what it is handed cannot
   // take the file out from under a reader that has not run yet.
-  auto const duplicated = ::dup(fd_);
-  if (duplicated == -1) {
-    return {nullptr, &std::fclose};
+  auto duplicated = DupFd();
+  if (!duplicated) {
+    return std::unexpected{duplicated.error()};
   }
 
-  auto *stream = ::fdopen(duplicated, "wb");
+  auto *stream = ::fdopen(duplicated->Get(), "wb");
   if (stream == nullptr) {
-    ::close(duplicated);
-    return {nullptr, &std::fclose};
+    return std::unexpected{LastError()};
   }
+  // fdopen took it over: closing the stream closes the descriptor.
+  static_cast<void>(duplicated->Release());
 
-  return {stream, &std::fclose};
+  return FileUniquePtr{stream, &std::fclose};
 }
 
-auto DownloadTempFile::DupFd() -> std::expected<int, std::error_code> {
-  auto const duplicated = ::dup(fd_);
-  if (duplicated == -1) {
+auto DownloadTempFile::DupFd() -> std::expected<OwnedFd, std::error_code> {
+  auto duplicated = OwnedFd{::dup(fd_)};
+  if (duplicated.Get() == -1) {
     return std::unexpected{LastError()};
   }
 
   // A duplicate shares its file offset with the original, which a completed write leaves at the end.
-  if (::lseek(duplicated, 0, SEEK_SET) == -1) {
-    auto const error = LastError();
-    ::close(duplicated);
-    return std::unexpected{error};
+  if (::lseek(duplicated.Get(), 0, SEEK_SET) == -1) {
+    return std::unexpected{LastError()};
   }
 
   return duplicated;

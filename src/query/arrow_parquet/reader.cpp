@@ -181,13 +181,15 @@ auto LoadFileFromDisk(std::string file_path)
   return BuildFileReader(*maybe_file);
 }
 
-// Takes ownership of `fd`, closing it whether or not a reader could be built.
-auto LoadFileFromDescriptor(int fd) -> std::expected<std::unique_ptr<parquet::arrow::FileReader>, arrow::Status> {
-  auto maybe_file = arrow::io::ReadableFile::Open(fd, arrow::default_memory_pool());
+auto LoadFileFromDescriptor(memgraph::utils::OwnedFd fd)
+    -> std::expected<std::unique_ptr<parquet::arrow::FileReader>, arrow::Status> {
+  // Arrow closes what it is given, but only once it has accepted it: on failure the descriptor is
+  // still ours, which is what holding it in an owner until that point takes care of.
+  auto maybe_file = arrow::io::ReadableFile::Open(fd.Get(), arrow::default_memory_pool());
   if (!maybe_file.ok()) {
-    ::close(fd);
     return std::unexpected{maybe_file.status()};
   }
+  static_cast<void>(fd.Release());
 
   return BuildFileReader(*maybe_file);
 }
@@ -662,13 +664,14 @@ ParquetReader::ParquetReader(utils::pmr::string const &uri, utils::S3Config s3_c
 
       auto stream = temp_file->OpenStream();
       if (!stream) {
-        return std::unexpected{arrow::Status{arrow::StatusCode::IOError,
-                                             fmt::format("Couldn't open the download of {} for writing", uri)}};
+        return std::unexpected{arrow::Status{
+            arrow::StatusCode::IOError,
+            fmt::format("Couldn't open the download of {} for writing: {}", uri, stream.error().message())}};
       }
 
       if (auto const downloaded =
               requests::CreateAndDownloadFile(std::string{uri},
-                                              std::move(stream),
+                                              std::move(*stream),
                                               memgraph::flags::run_time::GetFileDownloadConnTimeoutSec(),
                                               std::move(abort_check));
           !downloaded) {
@@ -688,7 +691,7 @@ ParquetReader::ParquetReader(utils::pmr::string const &uri, utils::S3Config s3_c
                           fmt::format("Couldn't read back the download of {}: {}", uri, fd.error().message())}};
       }
 
-      return LoadFileFromDescriptor(*fd);
+      return LoadFileFromDescriptor(std::move(*fd));
     }
 
     if (s3_matcher(uri)) {

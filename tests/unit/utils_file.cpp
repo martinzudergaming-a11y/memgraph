@@ -21,6 +21,7 @@
 #include <cstdio>
 #include <fstream>
 #include <map>
+#include <optional>
 #include <string>
 #include <string_view>
 #include <thread>
@@ -677,8 +678,8 @@ class DownloadTempFileTest : public testing::Test {
 
   static void Write(DownloadTempFile &file, std::string_view content) {
     auto stream = file.OpenStream();
-    ASSERT_NE(stream.get(), nullptr);
-    ASSERT_EQ(std::fwrite(content.data(), 1, content.size(), stream.get()), content.size());
+    ASSERT_TRUE(stream.has_value()) << stream.error().message();
+    ASSERT_EQ(std::fwrite(content.data(), 1, content.size(), stream->get()), content.size());
   }
 
   fs::path test_dir_;
@@ -692,9 +693,8 @@ TEST_F(DownloadTempFileTest, ContentWrittenThroughTheStreamIsReadableThroughTheD
 
   auto fd = file->DupFd();
   ASSERT_TRUE(fd.has_value()) << fd.error().message();
-  auto const close_fd = memgraph::utils::OnScopeExit{[&] { ::close(*fd); }};
 
-  EXPECT_EQ(ReadAll(*fd), "parquet bytes");
+  EXPECT_EQ(ReadAll(fd->Get()), "parquet bytes");
 }
 
 TEST_F(DownloadTempFileTest, NoDirectoryEntryIsLeftBehind) {
@@ -710,10 +710,9 @@ TEST_F(DownloadTempFileTest, TheFileIsAlreadyUnlinked) {
 
   auto fd = file->DupFd();
   ASSERT_TRUE(fd.has_value()) << fd.error().message();
-  auto const close_fd = memgraph::utils::OnScopeExit{[&] { ::close(*fd); }};
 
   struct stat info{};
-  ASSERT_EQ(::fstat(*fd, &info), 0);
+  ASSERT_EQ(::fstat(fd->Get(), &info), 0);
   EXPECT_EQ(info.st_nlink, 0);
 }
 
@@ -725,9 +724,8 @@ TEST_F(DownloadTempFileTest, FileIsCreatedInTheRequestedDirectoryUnderNameMax) {
 
   auto fd = file->DupFd();
   ASSERT_TRUE(fd.has_value()) << fd.error().message();
-  auto const close_fd = memgraph::utils::OnScopeExit{[&] { ::close(*fd); }};
 
-  auto const target = fs::read_symlink(fs::path{"/proc/self/fd"} / std::to_string(*fd));
+  auto const target = fs::read_symlink(fs::path{"/proc/self/fd"} / std::to_string(fd->Get()));
   EXPECT_EQ(target.parent_path(), test_dir_);
   EXPECT_TRUE(target.filename().string().starts_with("memgraph_download_"));
   EXPECT_LT(target.filename().string().size(), NAME_MAX);
@@ -735,7 +733,7 @@ TEST_F(DownloadTempFileTest, FileIsCreatedInTheRequestedDirectoryUnderNameMax) {
 #endif
 
 TEST_F(DownloadTempFileTest, DuplicatedDescriptorOutlivesTheOwner) {
-  int fd = -1;
+  std::optional<memgraph::utils::OwnedFd> fd;
   {
     auto file = DownloadTempFile::Create(test_dir_);
     ASSERT_TRUE(file.has_value()) << file.error().message();
@@ -743,11 +741,40 @@ TEST_F(DownloadTempFileTest, DuplicatedDescriptorOutlivesTheOwner) {
 
     auto duplicated = file->DupFd();
     ASSERT_TRUE(duplicated.has_value()) << duplicated.error().message();
-    fd = *duplicated;
+    fd = std::move(*duplicated);
   }
-  auto const close_fd = memgraph::utils::OnScopeExit{[&] { ::close(fd); }};
 
-  EXPECT_EQ(ReadAll(fd), "outlives the owner");
+  EXPECT_EQ(ReadAll(fd->Get()), "outlives the owner");
+}
+
+TEST_F(DownloadTempFileTest, AnOwnedDescriptorClosesWhenItGoesOutOfScope) {
+  auto file = DownloadTempFile::Create(test_dir_);
+  ASSERT_TRUE(file.has_value()) << file.error().message();
+
+  int raw = -1;
+  {
+    auto fd = file->DupFd();
+    ASSERT_TRUE(fd.has_value()) << fd.error().message();
+    raw = fd->Get();
+    ASSERT_NE(::fcntl(raw, F_GETFD), -1) << "descriptor should be open while owned";
+  }
+
+  EXPECT_EQ(::fcntl(raw, F_GETFD), -1) << "descriptor should be closed once the owner is gone";
+}
+
+TEST_F(DownloadTempFileTest, ReleasingAnOwnedDescriptorLeavesItOpen) {
+  auto file = DownloadTempFile::Create(test_dir_);
+  ASSERT_TRUE(file.has_value()) << file.error().message();
+
+  int raw = -1;
+  {
+    auto fd = file->DupFd();
+    ASSERT_TRUE(fd.has_value()) << fd.error().message();
+    raw = fd->Release();
+  }
+  auto const close_raw = memgraph::utils::OnScopeExit{[&] { ::close(raw); }};
+
+  EXPECT_NE(::fcntl(raw, F_GETFD), -1) << "a released descriptor belongs to the caller";
 }
 
 TEST_F(DownloadTempFileTest, AnUnwritableDirectoryIsReportedAsAnErrorCode) {

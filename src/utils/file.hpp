@@ -17,6 +17,8 @@
  */
 #pragma once
 
+#include <unistd.h>
+
 #include <array>
 #include <atomic>
 #include <cstdint>
@@ -37,6 +39,43 @@
 namespace memgraph::utils {
 
 using FileUniquePtr = std::unique_ptr<FILE, decltype(&std::fclose)>;
+
+/// An open file descriptor with an owner. Closing it is this type's job, so a function that returns
+/// one has said who closes it without a caller having to read for the answer.
+class OwnedFd {
+ public:
+  explicit OwnedFd(int fd) noexcept : fd_{fd} {}
+
+  OwnedFd(OwnedFd const &) = delete;
+  auto operator=(OwnedFd const &) -> OwnedFd & = delete;
+
+  OwnedFd(OwnedFd &&other) noexcept : fd_{std::exchange(other.fd_, -1)} {}
+
+  auto operator=(OwnedFd &&other) noexcept -> OwnedFd & {
+    if (this != &other) {
+      Close();
+      fd_ = std::exchange(other.fd_, -1);
+    }
+    return *this;
+  }
+
+  ~OwnedFd() { Close(); }
+
+  [[nodiscard]] auto Get() const noexcept -> int { return fd_; }
+
+  /// Hands the descriptor to a caller that takes it over, such as a library that closes what it is
+  /// given. This object holds nothing afterwards.
+  [[nodiscard]] auto Release() noexcept -> int { return std::exchange(fd_, -1); }
+
+ private:
+  void Close() noexcept {
+    if (fd_ != -1) {
+      ::close(fd_);
+    }
+  }
+
+  int fd_{-1};
+};
 
 /// A file that exists only as an open descriptor, for downloading content that is read once and
 /// discarded.
@@ -62,13 +101,11 @@ class DownloadTempFile {
   ~DownloadTempFile();
 
   /// A stream positioned at the start of the file, for a writer that closes what it is handed.
-  /// Closing it leaves this object's own descriptor open. Returns nullptr if no descriptor is
-  /// available.
-  [[nodiscard]] auto OpenStream() -> FileUniquePtr;
+  /// Closing it leaves this object's own descriptor open.
+  [[nodiscard]] auto OpenStream() -> std::expected<FileUniquePtr, std::error_code>;
 
-  /// A descriptor positioned at the start of the file, owned by the caller and closed by it, or by
-  /// whatever it is handed to.
-  [[nodiscard]] auto DupFd() -> std::expected<int, std::error_code>;
+  /// A descriptor of its own, positioned at the start of the file.
+  [[nodiscard]] auto DupFd() -> std::expected<OwnedFd, std::error_code>;
 
  private:
   explicit DownloadTempFile(int fd) noexcept : fd_{fd} {}
