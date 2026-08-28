@@ -241,6 +241,9 @@ std::expected<void, DownloadError> DownloadToSink(const std::string &url, WriteS
   curl_easy_setopt(curl, CURLOPT_XFERINFOFUNCTION, DownloadProgressCb);
   // Fail fast on HTTP errors, so an error page is never handed to the sink
   curl_easy_setopt(curl, CURLOPT_FAILONERROR, 1L);
+  // TLS below 1.2 is deprecated. Stating the floor here keeps it independent of what the TLS backend
+  // this is built against happens to permit.
+  curl_easy_setopt(curl, CURLOPT_SSLVERSION, CURL_SSLVERSION_TLSv1_2);
   SetCaInfo(curl);
 
   auto const res = curl_easy_perform(curl);
