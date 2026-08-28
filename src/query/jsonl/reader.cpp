@@ -35,7 +35,6 @@ module;
 #include "utils/byte_source.hpp"
 #include "utils/data_queue.hpp"
 #include "utils/exceptions.hpp"
-#include "utils/file.hpp"
 #include "utils/prefetched.hpp"
 
 module memgraph.query.jsonl.reader;

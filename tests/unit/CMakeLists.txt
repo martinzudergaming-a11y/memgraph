@@ -648,6 +648,11 @@ add_unit_test(utils_byte_source
     LINK_TARGETS mg-utils
 )
 
+add_unit_test(utils_download_temp_file
+    SOURCES utils_download_temp_file.cpp
+    LINK_TARGETS mg-utils
+)
+
 add_unit_test(utils_async_timer
     SOURCES utils_async_timer.cpp
     LINK_TARGETS mg-utils
