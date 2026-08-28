@@ -1606,10 +1606,11 @@ bool CompareLists(Reader *reader, ListType list_type, uint32_t size, const Prope
       if (!value.IsInt() && !value.IsDouble()) return false;
       auto double_v = ReadDoubleAs(reader, payload_size);
       if (!double_v) return false;
-      if (value.IsDouble()) {
-        return value.ValueDouble() == double_v;
-      }
-      return value.ValueInt() == double_v;
+      // Read through the one comparison the decoded values use, so this answers
+      // as `PropertyValue::operator==` does. IEEE equality would part from it
+      // over a NaN, which it holds equal to nothing and an index holds alike.
+      auto const lhs = value.IsDouble() ? value.ValueDouble() : static_cast<double>(value.ValueInt());
+      return CompareDoublesNaNLast(lhs, *double_v) == std::weak_ordering::equivalent;
     }
     case Type::STRING: {
       if (!value.IsString()) return false;

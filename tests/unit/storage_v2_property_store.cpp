@@ -128,6 +128,27 @@ void TestIsPropertyEqual(const PropertyStore &store, PropertyId property, const 
   }
 }
 
+// Reading a stored property back and asking whether it is still the value an
+// index recorded is an equivalence question, not an equality one: an index holds
+// two NaNs alike, while IEEE equality holds a NaN equal to nothing, itself
+// included. Answered by equality, an indexed NaN could never be confirmed and
+// the entry recording it would be passed over.
+TEST(PropertyStore, NaNComparesAsTheStoredValueItIs) {
+  auto const nan = std::numeric_limits<double>::quiet_NaN();
+  PropertyStore store;
+  auto const prop = PropertyId::FromInt(1);
+  ASSERT_TRUE(store.SetProperty(prop, PropertyValue(nan)));
+
+  // The decoded value and the comparison over the encoded bytes must agree,
+  // which is the whole of what the two are required to do.
+  EXPECT_TRUE(store.GetProperty(prop) == PropertyValue(nan));
+  EXPECT_TRUE(store.IsPropertyEqual(prop, PropertyValue(nan)));
+
+  // A NaN is still not any particular number.
+  EXPECT_FALSE(store.IsPropertyEqual(prop, PropertyValue(1.0)));
+  EXPECT_FALSE(store.IsPropertyEqual(prop, PropertyValue(int64_t{1})));
+}
+
 TEST(PropertyStore, Simple) {
   PropertyStore props;
   auto prop = PropertyId::FromInt(42);
