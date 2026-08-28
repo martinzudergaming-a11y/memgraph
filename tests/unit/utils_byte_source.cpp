@@ -88,3 +88,14 @@ TEST(FileByteSourceTest, AskingForNothingReadsNothingAndLeavesTheRestToCome) {
 TEST(FileByteSourceTest, AFileThatCannotBeOpenedIsReportedAtConstruction) {
   EXPECT_THROW(FileByteSource{"/nonexistent/directory/nothing-here.bin"}, memgraph::utils::BasicException);
 }
+
+// A read that fails reports no bytes, which on its own is indistinguishable from reaching the end.
+// Taken for the end it would stop a load early and call the result complete, so it must be raised.
+// A directory is the case that reaches this: it opens, then refuses to be read from.
+TEST(FileByteSourceTest, AReadThatFailsIsNotMistakenForTheEndOfTheSource) {
+  auto const directory = std::filesystem::temp_directory_path();
+  FileByteSource source{directory.string()};
+
+  std::array<char, 8> buffer{};
+  EXPECT_THROW(source.Read(buffer.data(), buffer.size()), memgraph::utils::BasicException);
+}
