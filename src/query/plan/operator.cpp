@@ -32,6 +32,8 @@
 #include <utility>
 
 #include <absl/base/no_destructor.h>
+#include <boost/unordered/unordered_flat_map.hpp>
+#include <boost/unordered/unordered_flat_set.hpp>
 #include <cppitertools/chain.hpp>
 #include <cppitertools/imap.hpp>
 #include "ctre.hpp"
@@ -78,6 +80,7 @@
 #include "utils/pmr/unordered_map.hpp"
 #include "utils/pmr/unordered_set.hpp"
 #include "utils/pmr/vector.hpp"
+#include "utils/pointer_hash.hpp"
 #include "utils/query_memory_tracker.hpp"
 #include "utils/readable_size.hpp"
 #include "utils/tag.hpp"
@@ -3068,14 +3071,67 @@ class SingleSourceShortestPathCursor : public query::plan::Cursor {
 
 namespace {
 
+/// Which vertex, within one expansion. Every vertex the search reaches is read
+/// through the source's storage and transaction, so the address alone tells two
+/// of them apart, and an accessor can be rebuilt from it.
+using VertexPtr = storage::Vertex *;
+
+/// How the search first reached a vertex: its distance from the source, and the
+/// edge leaving the source that began the branch it was found on. Only the
+/// source is at distance zero, and it has no such edge.
+struct Arrival {
+  int64_t depth;
+  storage::Gid first_edge;
+};
+
+/// The vertices the search has settled. Where edges may be crossed either way it
+/// also records how each was first reached, which the closed-walk test needs. A
+/// directed search asks only whether a vertex is present, so it stores no
+/// arrivals and pays for none.
+class SettledVertices {
+ public:
+  SettledVertices(bool records_arrivals, utils::MemoryResource *mem)
+      : records_arrivals_{records_arrivals},
+        present_{utils::Allocator<VertexPtr>{mem}},
+        arrivals_{utils::Allocator<std::pair<VertexPtr const, Arrival>>{mem}} {}
+
+  bool Contains(VertexPtr vertex) const {
+    return records_arrivals_ ? arrivals_.contains(vertex) : present_.contains(vertex);
+  }
+
+  void Add(VertexPtr vertex, Arrival arrival) {
+    if (records_arrivals_) {
+      arrivals_.emplace(vertex, arrival);
+    } else {
+      present_.insert(vertex);
+    }
+  }
+
+  /// How `vertex` was first reached. Only a search that records arrivals may ask,
+  /// and only about a vertex it has settled.
+  Arrival const &ArrivalOf(VertexPtr vertex) const { return arrivals_.at(vertex); }
+
+  void Clear() {
+    present_.clear();
+    arrivals_.clear();
+  }
+
+ private:
+  bool records_arrivals_;
+  boost::unordered_flat_set<VertexPtr, utils::PointerHash, std::equal_to<>, utils::Allocator<VertexPtr>> present_;
+  boost::unordered_flat_map<VertexPtr, Arrival, utils::PointerHash, std::equal_to<>,
+                            utils::Allocator<std::pair<VertexPtr const, Arrival>>>
+      arrivals_;
+};
+
 class PruningBFSCursor : public query::plan::Cursor {
  public:
   PruningBFSCursor(const ExpandVariable &self, utils::MemoryResource *mem,
                    metrics::DatabaseMetricHandles &metric_handles)
       : self_(self),
         input_cursor_(self_.input()->MakeCursor(mem, metric_handles)),
-        visited_(mem),
-        branches_(mem),
+        crosses_both_ways_{self.common_.direction == EdgeAtom::Direction::BOTH},
+        settled_(crosses_both_ways_, mem),
         to_visit_current_(mem),
         to_visit_next_(mem) {}
 
@@ -3111,8 +3167,7 @@ class PruningBFSCursor : public query::plan::Cursor {
         if (!input_cursor_->Pull(frame, context)) return false;
         if (context.hops_limit.IsLimitReached()) return false;
 
-        visited_.clear();
-        branches_.clear();
+        settled_.Clear();
         source_decided_ = false;
         source_pending_ = false;
 
@@ -3136,10 +3191,12 @@ class PruningBFSCursor : public query::plan::Cursor {
 
         current_depth_ = 0;
         source_ = vertex;
-        visited_.emplace(vertex);
-        if (crosses_both_ways_) {
-          branches_.emplace(vertex, Arrival{.depth = 0, .first_edge = storage::kInvalidGid});
-        } else {
+        // Every vertex the search goes on to reach is read through these, so an
+        // accessor for one can be rebuilt from its address alone.
+        storage_ = vertex.impl_.storage_;
+        transaction_ = vertex.impl_.transaction_;
+        settled_.Add(Identity(vertex), Arrival{.depth = 0, .first_edge = storage::kInvalidGid});
+        if (!crosses_both_ways_) {
           // Following edges one way, the source is met again only over an edge
           // leading back into it. Settling that here rather than per edge keeps
           // the search over an acyclic graph as cheap as it was.
@@ -3162,7 +3219,7 @@ class PruningBFSCursor : public query::plan::Cursor {
         continue;
       }
 
-      auto curr_vertex = to_visit_current_.back();
+      auto const curr_vertex = Accessor(to_visit_current_.back());
       to_visit_current_.pop_back();
 
       // expand deeper if within upper bound
@@ -3182,8 +3239,7 @@ class PruningBFSCursor : public query::plan::Cursor {
 
   void Reset() override {
     input_cursor_->Reset();
-    visited_.clear();
-    branches_.clear();
+    settled_.Clear();
     to_visit_current_.clear();
     to_visit_next_.clear();
     source_decided_ = false;
@@ -3191,14 +3247,15 @@ class PruningBFSCursor : public query::plan::Cursor {
   }
 
  private:
-  /// How the search first reached a vertex: its distance from the source, and the
-  /// edge leaving the source that began the branch it was found on. Only the
-  /// source is at distance zero, and it has no such edge. Tracked only where edges
-  /// may be crossed either way; a directed expansion needs neither.
-  struct Arrival {
-    int64_t depth;
-    storage::Gid first_edge;
-  };
+  /// Which vertex an accessor names.
+  static VertexPtr Identity(VertexAccessor const &vertex) noexcept { return vertex.impl_.vertex_; }
+
+  /// `vertex` seen through the storage and transaction the source was read under.
+  /// Sound only for a vertex the search reached from that source, which is every
+  /// vertex the frontier holds.
+  VertexAccessor Accessor(VertexPtr vertex) const {
+    return VertexAccessor{storage::VertexAccessor{vertex, storage_, transaction_}};
+  }
 
   /// Length of the closed walk through the source that reaching `next_vertex`
   /// again over `edge` would complete, or nothing when it completes none.
@@ -3210,15 +3267,15 @@ class PruningBFSCursor : public query::plan::Cursor {
   /// vertex has a single parent, so branches leaving the source by different edges
   /// can share no edge, and the edge joining them belongs to neither.
   std::optional<int64_t> ClosedWalkLength(storage::Gid from_first_edge, EdgeAccessor const &edge,
-                                          VertexAccessor const &next_vertex) const {
+                                          VertexPtr next_vertex) const {
     if (!crosses_both_ways_) {
       // Following an edge's direction into the source can never be following the
       // edge that left it, so the walk stands whenever it reaches the source.
-      if (!(next_vertex == *source_)) return std::nullopt;
+      if (next_vertex != Identity(*source_)) return std::nullopt;
       return current_depth_ + 1;
     }
 
-    auto const seen = branches_.at(next_vertex);
+    auto const seen = settled_.ArrivalOf(next_vertex);
     // A step out of the source belongs to the branch this very edge starts.
     auto const branch = from_first_edge == storage::kInvalidGid ? edge.Gid() : from_first_edge;
     if (seen.depth == 0) {
@@ -3235,8 +3292,7 @@ class PruningBFSCursor : public query::plan::Cursor {
   /// only what is known before the edge is admitted. Answering this first keeps
   /// the access check and the filter lambda off every edge that leads back into
   /// the visited set, which on a dense graph is most of them.
-  bool MaySettleSource(storage::Gid from_first_edge, EdgeAccessor const &edge,
-                       VertexAccessor const &next_vertex) const {
+  bool MaySettleSource(storage::Gid from_first_edge, EdgeAccessor const &edge, VertexPtr next_vertex) const {
     if (source_decided_) return false;
     auto const length = ClosedWalkLength(from_first_edge, edge, next_vertex);
     return length && *length >= lower_bound_ && *length <= upper_bound_;
@@ -3244,11 +3300,13 @@ class PruningBFSCursor : public query::plan::Cursor {
 
   void expand_from_vertex(VertexAccessor const &vertex, ExpressionEvaluator &evaluator, FrameWriter &frame_writer,
                           ExecutionContext &context) {
-    auto const from_first_edge =
-        crosses_both_ways_ && current_depth_ > 0 ? branches_.at(vertex).first_edge : storage::kInvalidGid;
+    auto const from_first_edge = crosses_both_ways_ && current_depth_ > 0
+                                     ? settled_.ArrivalOf(Identity(vertex)).first_edge
+                                     : storage::kInvalidGid;
     auto try_visit = [&](EdgeAccessor edge, VertexAccessor next_vertex) {
-      auto const already_seen = visited_.contains(next_vertex);
-      if (already_seen && !MaySettleSource(from_first_edge, edge, next_vertex)) return;
+      auto const next = Identity(next_vertex);
+      auto const already_seen = settled_.Contains(next);
+      if (already_seen && !MaySettleSource(from_first_edge, edge, next)) return;
 #ifdef MG_ENTERPRISE
       if (license::global_license_checker.IsEnterpriseValidFast() && context.auth_checker &&
           !(context.auth_checker->Has(
@@ -3276,12 +3334,12 @@ class PruningBFSCursor : public query::plan::Cursor {
         source_pending_ = true;
         return;
       }
-      visited_.emplace(next_vertex);
+      auto arrival = Arrival{.depth = current_depth_ + 1, .first_edge = storage::kInvalidGid};
       if (crosses_both_ways_) {
-        auto const branch = from_first_edge == storage::kInvalidGid ? edge.Gid() : from_first_edge;
-        branches_.emplace(next_vertex, Arrival{.depth = current_depth_ + 1, .first_edge = branch});
+        arrival.first_edge = from_first_edge == storage::kInvalidGid ? edge.Gid() : from_first_edge;
       }
-      to_visit_next_.emplace_back(next_vertex);
+      settled_.Add(next, arrival);
+      to_visit_next_.emplace_back(next);
     };
 
     if (self_.common_.direction != EdgeAtom::Direction::IN) {
@@ -3311,18 +3369,20 @@ class PruningBFSCursor : public query::plan::Cursor {
   int64_t current_depth_{};
 
   std::optional<VertexAccessor> source_;
-  bool crosses_both_ways_{self_.common_.direction == EdgeAtom::Direction::BOTH};
+  // What the source was read through, so that a frontier entry can be turned back
+  // into an accessor.
+  storage::Storage *storage_{nullptr};
+  storage::Transaction *transaction_{nullptr};
+  bool crosses_both_ways_;
   // Whether the source's own membership is decided, and whether it still owes a row.
   bool source_decided_{false};
   bool source_pending_{false};
 
-  // Per-source visited set: cleared on each new input row
-  utils::pmr::unordered_set<VertexAccessor> visited_;
-  // How each vertex was reached, kept only where edges may be crossed either way
-  utils::pmr::unordered_map<VertexAccessor, Arrival> branches_;
+  // Per-source: cleared on each new input row
+  SettledVertices settled_;
   // BFS frontier: current depth level and next depth level
-  utils::pmr::vector<VertexAccessor> to_visit_current_;
-  utils::pmr::vector<VertexAccessor> to_visit_next_;
+  utils::pmr::vector<VertexPtr> to_visit_current_;
+  utils::pmr::vector<VertexPtr> to_visit_next_;
 };
 
 /// Only a lower bound of at most one lets a pruning BFS reach the same vertices

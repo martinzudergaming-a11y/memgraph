@@ -196,6 +196,23 @@ def test_correctness_undirected_cycle_beyond_upper_bound(memgraph):
     assert {r["id"] for r in results} == {"b", "c"}, f"Got {[r['id'] for r in results]}"
 
 
+def test_correctness_undirected_two_branches_meeting_reach_source(memgraph):
+    """A four-cycle closes no walk through a single branch: the source is reached
+    only where the two branches that left it by different edges meet, so this is
+    what reads back the edge each vertex's branch began with."""
+    memgraph.drop_database()
+    memgraph.execute(
+        "CREATE (a:N {id: 'a'})-[:TO]->(b:N {id: 'b'})-[:TO]->(c:N {id: 'c'}), "
+        "(a)-[:TO]->(d:N {id: 'd'})-[:TO]->(c);"
+    )
+    within = fetch_pruning(memgraph, "MATCH (a:N {id: 'a'})-[*..4]-(x) RETURN DISTINCT x.id AS id")
+    assert {r["id"] for r in within} == {"a", "b", "c", "d"}, f"Got {[r['id'] for r in within]}"
+
+    # The same walk is one edge longer than this bound allows.
+    beyond = fetch_pruning(memgraph, "MATCH (a:N {id: 'a'})-[*..3]-(x) RETURN DISTINCT x.id AS id")
+    assert {r["id"] for r in beyond} == {"b", "c", "d"}, f"Got {[r['id'] for r in beyond]}"
+
+
 def test_correctness_undirected_matches_depth_first(memgraph):
     memgraph.drop_database()
     memgraph.execute(

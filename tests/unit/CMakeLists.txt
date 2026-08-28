@@ -503,6 +503,11 @@ add_unit_test(utils_file
     LINK_TARGETS mg-utils
 )
 
+add_unit_test(utils_pointer_hash
+    SOURCES utils_pointer_hash.cpp
+    LINK_TARGETS mg-utils
+)
+
 add_unit_test(utils_page_cache_releaser
     SOURCES utils_page_cache_releaser.cpp
     LINK_TARGETS mg-utils
