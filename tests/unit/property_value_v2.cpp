@@ -751,17 +751,19 @@ TEST(PropertyValue, Less) {
   std::vector<PropertyValue> vec{PropertyValue(true), PropertyValue(123)};
   auto map = PropertyValue::map_t{{PropertyId::FromUint(1), PropertyValue(false)}};
   auto enum_val = Enum{EnumTypeId{2}, EnumValueId{42}};
+  // Ascending in the order values are kept in, which is the order the query
+  // layer sorts by: a map first, a null last, and a number just below it.
   std::vector<PropertyValue> data{
-      PropertyValue(),
+      PropertyValue(PropertyValue::map_t{{PropertyId::FromUint(1), PropertyValue(false)}}),
+      PropertyValue(vec),
+      PropertyValue{Point2d{WGS84_2d, 3.0, 4.0}},
+      PropertyValue{Point3d{WGS84_3d, 4.0, 5.0, 6.0}},
+      PropertyValue{enum_val},
+      PropertyValue("nandare"),
       PropertyValue(true),
       PropertyValue(123),
       PropertyValue(123.5),
-      PropertyValue("nandare"),
-      PropertyValue(vec),
-      PropertyValue(PropertyValue::map_t{{PropertyId::FromUint(1), PropertyValue(false)}}),
-      PropertyValue{enum_val},
-      PropertyValue{Point2d{WGS84_2d, 3.0, 4.0}},
-      PropertyValue{Point3d{WGS84_3d, 4.0, 5.0, 6.0}},
+      PropertyValue(),
   };
   for (size_t i = 0; i < data.size(); ++i) {
     for (size_t j = 0; j < data.size(); ++j) {
@@ -781,17 +783,18 @@ TEST(PropertyValue, ExternalLess) {
   std::vector<ExternalPropertyValue> vec{ExternalPropertyValue(true), ExternalPropertyValue(123)};
   auto map = ExternalPropertyValue::map_t{{"id", ExternalPropertyValue(false)}};
   auto enum_val = Enum{EnumTypeId{2}, EnumValueId{42}};
+  // Ascending in the order values are kept in, as above.
   std::vector<ExternalPropertyValue> data{
-      ExternalPropertyValue(),
+      ExternalPropertyValue(ExternalPropertyValue::map_t{{"id", ExternalPropertyValue(false)}}),
+      ExternalPropertyValue(vec),
+      ExternalPropertyValue{Point2d{WGS84_2d, 3.0, 4.0}},
+      ExternalPropertyValue{Point3d{WGS84_3d, 4.0, 5.0, 6.0}},
+      ExternalPropertyValue{enum_val},
+      ExternalPropertyValue("nandare"),
       ExternalPropertyValue(true),
       ExternalPropertyValue(123),
       ExternalPropertyValue(123.5),
-      ExternalPropertyValue("nandare"),
-      ExternalPropertyValue(vec),
-      ExternalPropertyValue(ExternalPropertyValue::map_t{{"id", ExternalPropertyValue(false)}}),
-      ExternalPropertyValue{enum_val},
-      ExternalPropertyValue{Point2d{WGS84_2d, 3.0, 4.0}},
-      ExternalPropertyValue{Point3d{WGS84_3d, 4.0, 5.0, 6.0}},
+      ExternalPropertyValue(),
   };
   for (size_t i = 0; i < data.size(); ++i) {
     for (size_t j = 0; j < data.size(); ++j) {
@@ -1056,4 +1059,25 @@ TEST(PropertyValue, ExternalPropertyValueToPropertyValue) {
         break;
     }
   }
+}
+
+// An ordered structure needs an answer for every pair it is handed, including a
+// pair holding a NaN, which IEEE leaves unordered against everything including
+// itself. Left unanswered it would place an entry where no later search could
+// find it, so a NaN is ordered after every number and alongside another NaN.
+TEST(PropertyValue, NaNIsOrderedAfterEveryNumber) {
+  using memgraph::storage::PropertyValue;
+  auto const nan = PropertyValue(std::numeric_limits<double>::quiet_NaN());
+
+  EXPECT_TRUE(PropertyValue(1.0) < nan);
+  EXPECT_TRUE(PropertyValue(int64_t{7}) < nan);
+  EXPECT_FALSE(nan < PropertyValue(1.0));
+
+  // Alongside itself, so the relation stays antisymmetric.
+  EXPECT_FALSE(nan < nan);
+
+  // A sort has to put it last, which is the property an index relies on.
+  std::vector<PropertyValue> values{nan, PropertyValue(2.0), PropertyValue(int64_t{1}), PropertyValue(3.0)};
+  std::ranges::sort(values);
+  EXPECT_TRUE(std::isnan(values.back().ValueDouble())) << "a NaN did not sort last";
 }

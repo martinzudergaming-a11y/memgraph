@@ -66,6 +66,25 @@ inline bool AreComparableTypes(PropertyValueType a, PropertyValueType b) {
          (a == PropertyValueType::Double && b == PropertyValueType::Int);
 }
 
+/// Orders two doubles, giving a NaN the place it has nowhere else: after every
+/// number, and alongside another NaN.
+///
+/// An ordered structure needs an answer for every pair it is handed. IEEE
+/// leaves a NaN unordered against everything, itself included, which is not an
+/// answer a sorted container can be given: it would place an entry where no
+/// later search could find it again.
+inline std::weak_ordering CompareDoublesNaNLast(double lhs, double rhs) {
+  if (auto const order = lhs <=> rhs; order != std::partial_ordering::unordered) {
+    if (order == std::partial_ordering::less) return std::weak_ordering::less;
+    if (order == std::partial_ordering::greater) return std::weak_ordering::greater;
+    return std::weak_ordering::equivalent;
+  }
+  auto const lhs_is_nan = std::isnan(lhs);
+  auto const rhs_is_nan = std::isnan(rhs);
+  if (lhs_is_nan && rhs_is_nan) return std::weak_ordering::equivalent;
+  return lhs_is_nan ? std::weak_ordering::greater : std::weak_ordering::less;
+}
+
 inline std::partial_ordering CompareNumericValues(const std::variant<int, double> &a,
                                                   const std::variant<int, double> &b) {
   return std::visit(
@@ -972,19 +991,65 @@ inline std::weak_ordering CompareLists(const PropertyValueImpl<Alloc, KeyType, V
       return val1_type <=> val2_type;
     }
 
-    const auto cmp_result = CompareNumericValues(*val1, *val2);
-    if (cmp_result != std::partial_ordering::equivalent) {
-      if (cmp_result == std::partial_ordering::less) {
-        return std::weak_ordering::less;
-      }
-      if (cmp_result == std::partial_ordering::greater) {
-        return std::weak_ordering::greater;
-      }
-      return std::weak_ordering::equivalent;  // unordered case
+    // Read through the same double comparison the scalars use, so a NaN inside
+    // a list is placed where a NaN beside one is.
+    auto const to_double = [](std::variant<int, double> const &v) {
+      return std::holds_alternative<int>(v) ? static_cast<double>(std::get<int>(v)) : std::get<double>(v);
+    };
+    if (auto const cmp_result = CompareDoublesNaNLast(to_double(*val1), to_double(*val2));
+        cmp_result != std::weak_ordering::equivalent) {
+      return cmp_result;
     }
   }
 
   return std::weak_ordering::equivalent;
+}
+
+/// Where a value's type sits in the one order values are kept in.
+///
+/// Unlike types are separated by this before anything looks at what they hold.
+/// A null sorts after everything; the four temporal types are told apart by
+/// what they hold, since one type carries all of them. The query layer orders
+/// its own values by these same ranks, placing the types it has that are never
+/// stored around them, so a value keeps its place whichever side reads it.
+template <typename Alloc, typename KeyType, typename VectorIndexIdType>
+inline int SortRank(const PropertyValueImpl<Alloc, KeyType, VectorIndexIdType> &value) {
+  switch (value.type()) {
+    case PropertyValueType::Map:
+      return 0;
+    case PropertyValueType::List:
+    case PropertyValueType::IntList:
+    case PropertyValueType::DoubleList:
+    case PropertyValueType::NumericList:
+      return 5;
+    case PropertyValueType::Point2d:
+      return 7;
+    case PropertyValueType::Point3d:
+      return 8;
+    case PropertyValueType::ZonedTemporalData:
+      return 9;
+    // One rank for the four types this one carries. They keep their order
+    // against each other below, where what they hold is read.
+    case PropertyValueType::TemporalData:
+      return 10;
+    case PropertyValueType::Enum:
+      return 14;
+    case PropertyValueType::String:
+      return 15;
+    case PropertyValueType::Bool:
+      return 16;
+    // The one rank two types share, since an integer and a double are ordered
+    // against each other as numbers rather than by their types.
+    case PropertyValueType::Int:
+    case PropertyValueType::Double:
+      return 17;
+    case PropertyValueType::Null:
+      return 18;
+    // Never a value a query can hold, so it only needs a place of its own.
+    case PropertyValueType::VectorIndexId:
+      return 19;
+  }
+  return 18;
 }
 
 // Note: this function is only used for backwards compatibility with the old list types
@@ -998,11 +1063,11 @@ inline std::weak_ordering CompareIncompatibleTypes(
   if (first_is_list || second_is_list) {
     // One is a list, one is not - use the original type comparison logic
     // but normalize list types to the original List type for comparison
-    auto first_type_for_comparison = first_is_list ? PropertyValueType::List : first.type();
-    auto second_type_for_comparison = second_is_list ? PropertyValueType::List : second.type();
-    return first_type_for_comparison <=> second_type_for_comparison;
+    // Every list type shares one rank, so the normalisation the old list types
+    // needed is already in it.
+    return SortRank(first) <=> SortRank(second);
   }
-  return first.type() <=> second.type();
+  return SortRank(first) <=> SortRank(second);
 }
 
 // NOTE: The logic in this function *MUST* be equal to the logic in
@@ -1016,18 +1081,12 @@ inline auto operator<=>(const PropertyValueImpl<Alloc, KeyType, VectorIndexIdTyp
   auto are_lists = first.IsAnyList() && second.IsAnyList();
   if (!are_comparable && !are_lists) return CompareIncompatibleTypes(first, second);
 
+  // A pair only reaches this unordered when one of them is a NaN, which the
+  // double comparison below places rather than leaving beside nothing.
   auto to_weak_order = [](std::partial_ordering o) {
-    if (o == std::partial_ordering::equivalent) {
-      return std::weak_ordering::equivalent;
-    }
-    if (o == std::partial_ordering::less) {
-      return std::weak_ordering::less;
-    }
-    if (o == std::partial_ordering::greater) {
-      return std::weak_ordering::greater;
-    }
-    // DANGER: TODO: check is this possible and what it should mean
-    return std::weak_ordering::less;
+    if (o == std::partial_ordering::less) return std::weak_ordering::less;
+    if (o == std::partial_ordering::greater) return std::weak_ordering::greater;
+    return std::weak_ordering::equivalent;
   };
 
   switch (first.type()) {
@@ -1039,13 +1098,13 @@ inline auto operator<=>(const PropertyValueImpl<Alloc, KeyType, VectorIndexIdTyp
       if (second.type() == PropertyValueType::Int) {
         return first.ValueInt() <=> second.ValueInt();
       } else {
-        return to_weak_order(first.ValueInt() <=> second.ValueDouble());
+        return CompareDoublesNaNLast(static_cast<double>(first.ValueInt()), second.ValueDouble());
       }
     case PropertyValueType::Double:
       if (second.type() == PropertyValueType::Double) {
-        return to_weak_order(first.ValueDouble() <=> second.ValueDouble());
+        return CompareDoublesNaNLast(first.ValueDouble(), second.ValueDouble());
       } else {
-        return to_weak_order(first.ValueDouble() <=> second.ValueInt());
+        return CompareDoublesNaNLast(first.ValueDouble(), static_cast<double>(second.ValueInt()));
       }
     case PropertyValueType::String:
       // using string_view for allocator agnostic compare

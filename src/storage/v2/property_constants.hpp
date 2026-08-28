@@ -16,7 +16,9 @@ namespace memgraph::storage {
 // These constants represent the smallest possible value of each type that is
 // contained in a `PropertyValue`. Note that numbers (integers and doubles) are
 // treated as the same "type" in `PropertyValue`.
-static const auto kSmallestProperty = PropertyValue();
+// The extremes of the order values are kept in. A map sits lowest and a null
+// highest, which is the order the query layer sorts by.
+static const auto kSmallestProperty = PropertyValue(PropertyValue::map_t{});
 static const auto kSmallestBool = PropertyValue(false);
 // NOLINTNEXTLINE(bugprone-narrowing-conversions,cppcoreguidelines-narrowing-conversions)
 static_assert(-std::numeric_limits<double>::infinity() < std::numeric_limits<int64_t>::min());
@@ -36,10 +38,7 @@ static const auto kSmallestPoint3d =
     PropertyValue(Point3d{CoordinateReferenceSystem::WGS84_3d, -180, -90, -std::numeric_limits<double>::infinity()});
 static const auto kSmallestVectorIndexId = PropertyValue(
     PropertyValue::VectorIndexIdData{.ids = utils::small_vector<uint64_t>{}, .vector = utils::small_vector<float>{}});
-static const auto kLargestProperty = PropertyValue(Point3d{CoordinateReferenceSystem::Cartesian_3d,
-                                                           std::numeric_limits<double>::infinity(),
-                                                           std::numeric_limits<double>::infinity(),
-                                                           std::numeric_limits<double>::infinity()});
+static const auto kLargestProperty = PropertyValue();
 
 // We statically verify that the ordering of the property values holds.
 static_assert(PropertyValue::Type::Null < PropertyValue::Type::Bool);
