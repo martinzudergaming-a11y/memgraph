@@ -16,6 +16,7 @@
 
 #include "storage/v2/id_types.hpp"
 #include "storage/v2/name_id_mapper.hpp"
+#include "storage/v2/property_constants.hpp"
 #include "storage/v2/property_value.hpp"
 #include "storage/v2/temporal.hpp"
 #include "utils/small_vector.hpp"
@@ -747,6 +748,32 @@ TEST(PropertyValue, ExternalEqualMap) {
 }
 
 // NOLINTNEXTLINE(hicpp-special-member-functions)
+// The smallest value of each type, ascending in the order values are kept in.
+// The constants naming these are what a range bound is built from, so an index
+// fences a scan to one type only while they and the comparison agree.
+TEST(PropertyValue, SmallestOfEachTypeAscendsInOrder) {
+  std::vector<memgraph::storage::PropertyValue> const ascending{
+      memgraph::storage::kSmallestMap,
+      memgraph::storage::kSmallestList,
+      memgraph::storage::kSmallestPoint2d,
+      memgraph::storage::kSmallestPoint3d,
+      memgraph::storage::kSmallestZonedTemporalData,
+      memgraph::storage::kSmallestTemporalData,
+      memgraph::storage::kSmallestEnum,
+      memgraph::storage::kSmallestString,
+      memgraph::storage::kSmallestBool,
+      memgraph::storage::kSmallestNumber,
+  };
+  for (size_t i = 0; i + 1 != ascending.size(); ++i) {
+    EXPECT_TRUE(ascending[i] < ascending[i + 1]) << "type at position " << i << " does not precede the next";
+  }
+
+  // A null sorts above every value, and the extremes name both ends.
+  EXPECT_TRUE(ascending.back() < memgraph::storage::PropertyValue());
+  EXPECT_EQ(memgraph::storage::kSmallestProperty, ascending.front());
+  EXPECT_TRUE(ascending.back() < memgraph::storage::kLargestProperty);
+}
+
 TEST(PropertyValue, Less) {
   std::vector<PropertyValue> vec{PropertyValue(true), PropertyValue(123)};
   auto map = PropertyValue::map_t{{PropertyId::FromUint(1), PropertyValue(false)}};

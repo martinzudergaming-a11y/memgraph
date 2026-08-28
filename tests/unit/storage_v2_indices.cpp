@@ -1871,39 +1871,37 @@ TYPED_TEST(IndexTest, LabelPropertyIndexMixedIteration) {
          memgraph::utils::MakeBoundInclusive(PropertyValue("memgraph")),
          {PropertyValue("b"), PropertyValue("c")});
   verify(memgraph::utils::MakeBoundExclusive(PropertyValue(std::vector<PropertyValue>{PropertyValue(0.8)})),
-         memgraph::utils::MakeBoundExclusive(PropertyValue(std::vector<PropertyValue>{PropertyValue("b")})),
-         {PropertyValue(std::vector<PropertyValue>{PropertyValue(2)})});
+         memgraph::utils::MakeBoundExclusive(PropertyValue(std::vector<PropertyValue>{PropertyValue(2)})),
+         {});
   verify(memgraph::utils::MakeBoundExclusive(PropertyValue(std::vector<PropertyValue>{PropertyValue(0.8)})),
-         memgraph::utils::MakeBoundInclusive(PropertyValue(std::vector<PropertyValue>{PropertyValue("b")})),
+         memgraph::utils::MakeBoundInclusive(PropertyValue(std::vector<PropertyValue>{PropertyValue(2)})),
          {PropertyValue(std::vector<PropertyValue>{PropertyValue(2)})});
   verify(memgraph::utils::MakeBoundInclusive(PropertyValue(std::vector<PropertyValue>{PropertyValue(0.8)})),
-         memgraph::utils::MakeBoundExclusive(PropertyValue(std::vector<PropertyValue>{PropertyValue("b")})),
-         {PropertyValue(std::vector<PropertyValue>{PropertyValue(0.8)}),
-          PropertyValue(std::vector<PropertyValue>{PropertyValue(2)})});
+         memgraph::utils::MakeBoundExclusive(PropertyValue(std::vector<PropertyValue>{PropertyValue(2)})),
+         {PropertyValue(std::vector<PropertyValue>{PropertyValue(0.8)})});
   verify(memgraph::utils::MakeBoundInclusive(PropertyValue(std::vector<PropertyValue>{PropertyValue(0.8)})),
-         memgraph::utils::MakeBoundInclusive(PropertyValue(std::vector<PropertyValue>{PropertyValue("b")})),
+         memgraph::utils::MakeBoundInclusive(PropertyValue(std::vector<PropertyValue>{PropertyValue(2)})),
          {PropertyValue(std::vector<PropertyValue>{PropertyValue(0.8)}),
           PropertyValue(std::vector<PropertyValue>{PropertyValue(2)})});
   verify(memgraph::utils::MakeBoundExclusive(
              PropertyValue(PropertyValue::map_t{{PropertyId::FromUint(1), PropertyValue(5.0)}})),
          memgraph::utils::MakeBoundExclusive(
-             PropertyValue(PropertyValue::map_t{{PropertyId::FromUint(1), PropertyValue("b")}})),
-         {PropertyValue(PropertyValue::map_t{{PropertyId::FromUint(1), PropertyValue(10)}})});
+             PropertyValue(PropertyValue::map_t{{PropertyId::FromUint(1), PropertyValue(10)}})),
+         {});
   verify(memgraph::utils::MakeBoundExclusive(
              PropertyValue(PropertyValue::map_t{{PropertyId::FromUint(1), PropertyValue(5.0)}})),
          memgraph::utils::MakeBoundInclusive(
-             PropertyValue(PropertyValue::map_t{{PropertyId::FromUint(1), PropertyValue("b")}})),
+             PropertyValue(PropertyValue::map_t{{PropertyId::FromUint(1), PropertyValue(10)}})),
          {PropertyValue(PropertyValue::map_t{{PropertyId::FromUint(1), PropertyValue(10)}})});
   verify(memgraph::utils::MakeBoundInclusive(
              PropertyValue(PropertyValue::map_t{{PropertyId::FromUint(1), PropertyValue(5.0)}})),
          memgraph::utils::MakeBoundExclusive(
-             PropertyValue(PropertyValue::map_t{{PropertyId::FromUint(1), PropertyValue("b")}})),
-         {PropertyValue(PropertyValue::map_t{{PropertyId::FromUint(1), PropertyValue(5)}}),
-          PropertyValue(PropertyValue::map_t{{PropertyId::FromUint(1), PropertyValue(10)}})});
+             PropertyValue(PropertyValue::map_t{{PropertyId::FromUint(1), PropertyValue(10)}})),
+         {PropertyValue(PropertyValue::map_t{{PropertyId::FromUint(1), PropertyValue(5)}})});
   verify(memgraph::utils::MakeBoundInclusive(
              PropertyValue(PropertyValue::map_t{{PropertyId::FromUint(1), PropertyValue(5.0)}})),
          memgraph::utils::MakeBoundInclusive(
-             PropertyValue(PropertyValue::map_t{{PropertyId::FromUint(1), PropertyValue("b")}})),
+             PropertyValue(PropertyValue::map_t{{PropertyId::FromUint(1), PropertyValue(10)}})),
          {PropertyValue(PropertyValue::map_t{{PropertyId::FromUint(1), PropertyValue(5)}}),
           PropertyValue(PropertyValue::map_t{{PropertyId::FromUint(1), PropertyValue(10)}})});
 

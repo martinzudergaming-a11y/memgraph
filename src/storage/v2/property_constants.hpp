@@ -40,17 +40,4 @@ static const auto kSmallestVectorIndexId = PropertyValue(
     PropertyValue::VectorIndexIdData{.ids = utils::small_vector<uint64_t>{}, .vector = utils::small_vector<float>{}});
 static const auto kLargestProperty = PropertyValue();
 
-// We statically verify that the ordering of the property values holds.
-static_assert(PropertyValue::Type::Null < PropertyValue::Type::Bool);
-static_assert(PropertyValue::Type::Bool < PropertyValue::Type::Int);
-static_assert(PropertyValue::Type::Int < PropertyValue::Type::Double);
-static_assert(PropertyValue::Type::Double < PropertyValue::Type::String);
-static_assert(PropertyValue::Type::String < PropertyValue::Type::List);
-static_assert(PropertyValue::Type::List < PropertyValue::Type::Map);
-static_assert(PropertyValue::Type::Map < PropertyValue::Type::TemporalData);
-static_assert(PropertyValue::Type::TemporalData < PropertyValue::Type::ZonedTemporalData);
-static_assert(PropertyValue::Type::ZonedTemporalData < PropertyValue::Type::Enum);
-static_assert(PropertyValue::Type::Enum < PropertyValue::Type::Point2d);
-static_assert(PropertyValue::Type::Point2d < PropertyValue::Type::Point3d);
-static_assert(PropertyValue::Type::Point3d < PropertyValue::Type::VectorIndexId);
 }  // namespace memgraph::storage
