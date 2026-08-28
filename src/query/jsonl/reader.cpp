@@ -145,18 +145,25 @@ class ByteSource {
 
 class FileByteSource final : public ByteSource {
  public:
-  explicit FileByteSource(std::string const &path) : stream_{path, std::ios::binary} {
+  explicit FileByteSource(std::string path) : path_{std::move(path)}, stream_{path_, std::ios::binary} {
     if (!stream_.is_open()) {
-      throw memgraph::utils::BasicException("Couldn't open file {}", path);
+      throw memgraph::utils::BasicException("Couldn't open file {}", path_);
     }
   }
 
   auto Read(char *out, std::size_t size) -> std::size_t override {
     stream_.read(out, static_cast<std::streamsize>(size));
+    // A failed read reports nothing read, which is indistinguishable from the end of the file. Left
+    // alone it would end the load early and call the result complete.
+    if (stream_.bad()) {
+      throw memgraph::utils::BasicException("Failed to read file {}", path_);
+    }
     return static_cast<std::size_t>(stream_.gcount());
   }
 
  private:
+  // Declared before the stream, which is opened from it.
+  std::string path_;
   std::ifstream stream_;
 };
 
@@ -169,7 +176,7 @@ class QueuedByteSource final : public ByteSource {
   using Push = std::function<bool(char const *, std::size_t)>;
   using Transfer = std::function<void(Push const &)>;
 
-  static constexpr std::size_t kMaxBlockBytes = 256U * 1024U;
+  static constexpr std::size_t kBlockBytes = 256U * 1024U;
 
   QueuedByteSource(std::size_t queued_blocks, Transfer transfer)
       : queue_{queued_blocks}, thread_{[this, transfer = std::move(transfer)]() { Run(transfer); }} {}
@@ -207,18 +214,32 @@ class QueuedByteSource final : public ByteSource {
 
  private:
   void Run(Transfer const &transfer) {
+    // A source chooses how much it hands over at a time, and curl's is a good deal smaller than a
+    // parse chunk. Gathering writes into blocks of a known size makes the queue's depth mean a
+    // predictable number of bytes, and saves an allocation for every small write a source makes.
+    std::vector<char> gathered;
+    gathered.reserve(kBlockBytes);
+
+    auto const hand_over = [this, &gathered]() {
+      if (gathered.empty()) return true;
+      auto const accepted = queue_.push(std::move(gathered));
+      gathered.clear();
+      gathered.reserve(kBlockBytes);
+      return accepted;
+    };
+
     try {
-      transfer([this](char const *data, std::size_t size) {
-        // A source decides how much it hands over at a time, so cap what one write can put on the
-        // queue. Without this the memory held is the queue depth times whatever the source chose.
+      transfer([&gathered, &hand_over](char const *data, std::size_t size) {
         while (size > 0) {
-          auto const take = std::min(size, kMaxBlockBytes);
-          if (!queue_.push(std::vector<char>{data, data + take})) return false;
+          auto const take = std::min(size, kBlockBytes - gathered.size());
+          gathered.insert(gathered.end(), data, data + take);
           data += take;
           size -= take;
+          if (gathered.size() == kBlockBytes && !hand_over()) return false;
         }
         return true;
       });
+      hand_over();
     } catch (...) {
       error_ = std::current_exception();
     }
@@ -237,26 +258,47 @@ class QueuedByteSource final : public ByteSource {
 // there is nothing to put back and nowhere to seek.
 class PushStreambuf final : public std::streambuf {
  public:
-  explicit PushStreambuf(QueuedByteSource::Push const &push) : push_{push} {}
+  PushStreambuf(QueuedByteSource::Push const &push, std::function<void()> const &abort_check)
+      : push_{push}, abort_check_{abort_check} {}
+
+  /// What the caller's check threw, if it asked for the transfer to stop. Rethrowing this in
+  /// preference to the transfer's own failure is what reports the reason rather than a read error.
+  [[nodiscard]] auto Aborted() const -> std::exception_ptr { return aborted_; }
 
  protected:
   auto xsputn(char const *s, std::streamsize n) -> std::streamsize override {
-    if (n <= 0) return 0;
+    if (n <= 0 || !KeepGoing()) return 0;
     return push_(s, static_cast<std::size_t>(n)) ? n : 0;
   }
 
   auto overflow(int_type ch) -> int_type override {
     if (traits_type::eq_int_type(ch, traits_type::eof())) return traits_type::not_eof(ch);
+    if (!KeepGoing()) return traits_type::eof();
     auto const byte = traits_type::to_char_type(ch);
     return push_(&byte, 1) ? ch : traits_type::eof();
   }
 
  private:
+  // A short write is the only way to stop a transfer that is driving this, so the reason is kept
+  // here and the write refused rather than thrown through the library doing the writing.
+  auto KeepGoing() -> bool {
+    if (!abort_check_) return true;
+    try {
+      abort_check_();
+    } catch (...) {
+      aborted_ = std::current_exception();
+      return false;
+    }
+    return true;
+  }
+
   QueuedByteSource::Push const &push_;
+  std::function<void()> const &abort_check_;
+  std::exception_ptr aborted_;
 };
 
-// Enough to keep the transfer busy while a chunk is being parsed, without buffering a meaningful
-// amount of the body.
+// With blocks of a known size this is a read-ahead in bytes: enough to keep a transfer working while
+// a chunk is parsed, and small beside the source itself.
 constexpr std::size_t kQueuedBlocks = 4;
 
 }  // namespace
@@ -322,9 +364,14 @@ struct JsonlReader::impl {
         throw utils::BasicException(utils::AwsValidationErrorToStr(*res));
       }
       return std::make_unique<QueuedByteSource>(
-          kQueuedBlocks, [uri = uri_, config = *s3_cfg](QueuedByteSource::Push const &push) {
-            PushStreambuf sink{push};
-            if (auto const res = utils::GetS3ObjectStreaming(uri, config, sink); !res.has_value()) {
+          kQueuedBlocks,
+          [uri = uri_, config = *s3_cfg, abort_check = std::move(abort_check)](QueuedByteSource::Push const &push) {
+            PushStreambuf sink{push, abort_check};
+            auto const res = utils::GetS3ObjectStreaming(uri, config, sink);
+            if (auto const aborted = sink.Aborted()) {
+              std::rethrow_exception(aborted);
+            }
+            if (!res.has_value()) {
               throw utils::BasicException(res.error().message);
             }
           });
