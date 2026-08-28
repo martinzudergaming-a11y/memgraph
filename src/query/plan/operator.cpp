@@ -228,6 +228,20 @@ auto ExpressionRange::Evaluate(ExpressionEvaluator &evaluator) const -> storage:
       auto lower_bound = to_bounded_property_value(lower_);
       auto upper_bound = to_bounded_property_value(upper_);
 
+      // A bound carrying a value the relations disagree about cannot be read by
+      // an index the way it stands, and the two such values part company
+      // differently. Every comparison against a NaN is false, so a range built
+      // from one holds nothing. A Null decides nothing only against what sits
+      // alongside it, so a range built from one holds what is strictly past it,
+      // and the bound gives up its own value rather than the whole range.
+      for (auto *bound : {&lower_bound, &upper_bound}) {
+        if (!*bound) continue;
+        if (relations::detail::ContainsNaN((*bound)->value())) return storage::PropertyValueRange::Empty();
+        if (!relations::EqualityAgreesWithEquivalence((*bound)->value())) {
+          **bound = utils::Bound{(*bound)->value(), utils::BoundType::EXCLUSIVE};
+        }
+      }
+
       // When scanning a range, the bounds must be the same type
       if (lower_bound && upper_bound && !AreComparableTypes(lower_bound->value().type(), upper_bound->value().type())) {
         return storage::PropertyValueRange::Invalid(*lower_bound, *upper_bound);
