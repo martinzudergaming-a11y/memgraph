@@ -187,6 +187,11 @@ auto ExpressionRange::Evaluate(ExpressionEvaluator &evaluator) const -> storage:
     case Type::EQUAL:
     case Type::IN: {
       auto bounded_property_value = to_bounded_property_value(lower_);
+      // A sought value carrying a Null leaves equality undecided for every entry, so the index,
+      // which matches by equivalence, must not be read as though it could settle one.
+      if (bounded_property_value && !relations::EqualityAgreesWithEquivalence(bounded_property_value->value())) {
+        return storage::PropertyValueRange::Empty();
+      }
       return storage::PropertyValueRange::Bounded(bounded_property_value, bounded_property_value);
     }
 
@@ -306,8 +311,12 @@ auto ExpressionRange::ResolveAtPlantime(Parameters const &params, storage::NameI
     case Type::IN: {
       auto bounded_property_value = to_bounded_property_value(lower_);
       if (std::holds_alternative<UnknownAtPlanTime>(bounded_property_value)) return std::nullopt;
-      return storage::PropertyValueRange::Bounded(std::get<obpv>(bounded_property_value),
-                                                  std::get<obpv>(bounded_property_value));
+      auto const &bound = std::get<obpv>(bounded_property_value);
+      // As above, and settled here because this range is kept in the cached plan.
+      if (bound && !relations::EqualityAgreesWithEquivalence(bound->value())) {
+        return storage::PropertyValueRange::Empty();
+      }
+      return storage::PropertyValueRange::Bounded(bound, bound);
     }
 
     case Type::REGEX_MATCH:

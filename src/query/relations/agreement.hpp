@@ -18,7 +18,10 @@
 /// sound exactly where they agree, which is what this answers.
 #pragma once
 
+#include <algorithm>
+
 #include "query/typed_value.hpp"
+#include "storage/v2/property_value.hpp"
 
 namespace memgraph::query::relations {
 
@@ -35,5 +38,47 @@ namespace memgraph::query::relations {
 /// what a hash table can do. This is the condition under which they are
 /// entitled to answer.
 inline bool EqualityAgreesWithEquivalence(TypedValue const &value) { return !ContainsNull(value); }
+
+namespace detail {
+
+/// Whether a stored value carries a Null anywhere, itself included.
+inline bool ContainsNull(storage::PropertyValue const &value) {
+  switch (value.type()) {
+    using enum storage::PropertyValueType;
+    case Null:
+      return true;
+    case List:
+      return std::ranges::any_of(value.ValueList(), [](auto const &element) { return ContainsNull(element); });
+    case Map:
+      return std::ranges::any_of(value.ValueMap(), [](auto const &kv) { return ContainsNull(kv.second); });
+    // The numeric lists hold their elements unboxed, so none of them can be a Null.
+    case IntList:
+    case DoubleList:
+    case NumericList:
+    case Bool:
+    case Int:
+    case Double:
+    case String:
+    case TemporalData:
+    case ZonedTemporalData:
+    case Enum:
+    case Point2d:
+    case Point3d:
+    case VectorIndexId:
+      return false;
+  }
+}
+
+}  // namespace detail
+
+/// The same condition over a stored value.
+///
+/// An index orders and keys its entries by equivalence, so a lookup may stand in
+/// for a Filter only where the two relations agree. The value being sought is the
+/// one that has to satisfy this: carrying no Null, every entry the index returns
+/// is equal and every entry it passes over is not, so the lookup is exact;
+/// carrying one, equality decides nothing for any entry at all and the index has
+/// no answer to give.
+inline bool EqualityAgreesWithEquivalence(storage::PropertyValue const &value) { return !detail::ContainsNull(value); }
 
 }  // namespace memgraph::query::relations

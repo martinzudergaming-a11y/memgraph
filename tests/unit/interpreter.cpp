@@ -919,6 +919,40 @@ TYPED_TEST(InterpreterTest, PropertyInListIndexedEquivalence) {
   EXPECT_ANY_THROW(this->Interpret("MATCH (n:L) WHERE n.prop IN $v RETURN n", {{"v", EPV(int64_t{1})}}));
 }
 
+// An index is ordered by equivalence, which holds a Null equivalent to a Null, while `=` is Null
+// wherever a Null could still decide the answer. A lookup may only stand in for the Filter where
+// the two relations agree, so a container carrying a Null must match nothing through either path.
+TYPED_TEST(InterpreterTest, PropertyEqualityHoldingNullIndexedEquivalence) {
+  this->Interpret("CREATE INDEX ON :L(prop)");
+  this->Interpret("CREATE (:L {prop: [1, null]}), (:L {prop: [1, 2]}), (:L {prop: {k: null}}), (:L {prop: [[null]]})");
+  // :U carries the same values with no index, so it answers through the Filter.
+  this->Interpret("CREATE (:U {prop: [1, null]}), (:U {prop: [1, 2]}), (:U {prop: {k: null}}), (:U {prop: [[null]]})");
+
+  auto count = [&](const std::string &query) {
+    auto stream = this->Interpret(query);
+    return static_cast<int64_t>(stream.GetResults().size());
+  };
+  auto both = [&](const std::string &predicate) {
+    auto const indexed = count("MATCH (n:L) WHERE " + predicate + " RETURN n");
+    auto const filtered = count("MATCH (n:U) WHERE " + predicate + " RETURN n");
+    EXPECT_EQ(indexed, filtered) << "index and filter disagree for " << predicate;
+    return filtered;
+  };
+
+  // A Null anywhere in the sought container leaves equality undecided for every row.
+  EXPECT_EQ(both("n.prop = [1, null]"), 0);
+  EXPECT_EQ(both("n.prop = {k: null}"), 0);
+  EXPECT_EQ(both("n.prop = [[null]]"), 0);
+  EXPECT_EQ(both("n.prop IN [[1, null]]"), 0);
+
+  // A sought container holding no Null is answered alike by both relations, so the lookup stands.
+  EXPECT_EQ(both("n.prop = [1, 2]"), 1);
+  EXPECT_EQ(both("n.prop IN [[1, 2]]"), 1);
+
+  // A stored Null does not hide a row from the predicates that do not read it.
+  EXPECT_EQ(both("n.prop IS NOT NULL"), 4);
+}
+
 // With an edge-type+property index, e.prop IN <list> unwinds the list into
 // per-element index lookups. Like the vertex path, this must stay
 // result-identical to the membership Filter: an edge matched by a duplicated
