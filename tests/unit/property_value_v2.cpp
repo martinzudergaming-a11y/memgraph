@@ -1093,6 +1093,46 @@ TEST(PropertyValue, ExternalPropertyValueToPropertyValue) {
 // pair holding a NaN, which IEEE leaves unordered against everything including
 // itself. Left unanswered it would place an entry where no later search could
 // find it, so a NaN is ordered after every number and alongside another NaN.
+namespace {
+/// A list held in whichever representation its elements allow, which is what a
+/// list reaches storage as.
+PropertyValue PackedList(std::vector<double> const &elements) {
+  auto list = PropertyValue::list_t{};
+  for (auto const element : elements) list.emplace_back(element);
+  return PropertyValue{DoubleListTag{}, std::move(list)};
+}
+
+PropertyValue IntegerList(std::vector<int64_t> const &elements) {
+  auto list = PropertyValue::list_t{};
+  for (auto const element : elements) list.emplace_back(element);
+  return PropertyValue{IntListTag{}, std::move(list)};
+}
+}  // namespace
+
+TEST(PropertyValue, OrdersAListByItsElementsWhicheverRepresentationHoldsIt) {
+  // A list of whole numbers is held unboxed and one holding a fraction is not,
+  // so the same two lists can meet in either one representation or two. The
+  // order they are placed in cannot depend on that.
+  auto const shorter_but_greater = IntegerList({2});
+  auto const longer_but_lesser = IntegerList({1, 3});
+  EXPECT_TRUE(shorter_but_greater > longer_but_lesser) << "a list is ordered by its elements before its length";
+
+  auto const longer_but_lesser_unboxed = PackedList({1.0, 3.0});
+  EXPECT_TRUE(shorter_but_greater > longer_but_lesser_unboxed)
+      << "two lists changed order when one of them changed representation";
+}
+
+TEST(PropertyValue, PlacesANaNInsideAListWhereItPlacesOneOutside) {
+  // The order has to place every pair it is handed. Reading a NaN element as
+  // leaving two lists unplaced, and then calling unplaced the same as
+  // equivalent, makes two different lists compare equal.
+  auto const carrying_nan = PackedList({std::numeric_limits<double>::quiet_NaN()});
+  auto const carrying_one = PackedList({1.0});
+  EXPECT_FALSE(carrying_nan == carrying_one) << "a list holding a NaN is not the list holding a number";
+  EXPECT_TRUE(carrying_nan > carrying_one) << "a NaN sorts after every number, inside a list as well as outside";
+  EXPECT_TRUE(carrying_nan == PackedList({std::numeric_limits<double>::quiet_NaN()}));
+}
+
 TEST(PropertyValue, ARangeOverTheNumbersStopsBelowTheNaNs) {
   // Every comparison against a NaN is false, so a range built from one of them
   // must not reach a NaN, even though a NaN sorts among the numbers rather than

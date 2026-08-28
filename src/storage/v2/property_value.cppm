@@ -956,55 +956,6 @@ inline std::optional<std::variant<int, double>> GetNumericValueAt(
   }
 }
 
-/// Helper function to compare two lists of different types
-template <typename Alloc, typename Alloc2, typename KeyType, typename VectorIndexIdType>
-inline std::weak_ordering CompareLists(const PropertyValueImpl<Alloc, KeyType, VectorIndexIdType> &first,
-                                       const PropertyValueImpl<Alloc2, KeyType, VectorIndexIdType> &second) {
-  const size_t size1 = first.ListSize();
-  const size_t size2 = second.ListSize();
-
-  if (size1 != size2) {
-    return size1 <=> size2;
-  }
-
-  auto extract_type = [](const std::optional<std::variant<int, double>> &val,
-                         const PropertyValueImpl<Alloc, KeyType, VectorIndexIdType> &list,
-
-                         auto index) {
-    if (val) {
-      if (std::holds_alternative<int>(*val)) {
-        return PropertyValueType::Int;
-      }
-      return PropertyValueType::Double;
-    }
-    return list.ValueList().at(index).type();
-  };
-
-  // Compare elements element-wise
-  for (size_t i = 0; i < size1; ++i) {
-    const auto val1 = GetNumericValueAt(first, i);
-    const auto val2 = GetNumericValueAt(second, i);
-
-    if (!val1 || !val2) {
-      const auto val1_type = extract_type(val1, first, i);
-      const auto val2_type = extract_type(val2, second, i);
-      return val1_type <=> val2_type;
-    }
-
-    // Read through the same double comparison the scalars use, so a NaN inside
-    // a list is placed where a NaN beside one is.
-    auto const to_double = [](std::variant<int, double> const &v) {
-      return std::holds_alternative<int>(v) ? static_cast<double>(std::get<int>(v)) : std::get<double>(v);
-    };
-    if (auto const cmp_result = CompareDoublesNaNLast(to_double(*val1), to_double(*val2));
-        cmp_result != std::weak_ordering::equivalent) {
-      return cmp_result;
-    }
-  }
-
-  return std::weak_ordering::equivalent;
-}
-
 /// Where a value's type sits in the one order values are kept in.
 ///
 /// Unlike types are separated by this before anything looks at what they hold.
@@ -1012,9 +963,8 @@ inline std::weak_ordering CompareLists(const PropertyValueImpl<Alloc, KeyType, V
 /// what they hold, since one type carries all of them. The query layer orders
 /// its own values by these same ranks, placing the types it has that are never
 /// stored around them, so a value keeps its place whichever side reads it.
-template <typename Alloc, typename KeyType, typename VectorIndexIdType>
-inline int SortRank(const PropertyValueImpl<Alloc, KeyType, VectorIndexIdType> &value) {
-  switch (value.type()) {
+inline int SortRank(PropertyValueType type) {
+  switch (type) {
     case PropertyValueType::Map:
       return 0;
     case PropertyValueType::List:
@@ -1050,6 +1000,60 @@ inline int SortRank(const PropertyValueImpl<Alloc, KeyType, VectorIndexIdType> &
       return 19;
   }
   return 18;
+}
+
+/// The same rank, read off a value.
+template <typename Alloc, typename KeyType, typename VectorIndexIdType>
+inline int SortRank(const PropertyValueImpl<Alloc, KeyType, VectorIndexIdType> &value) {
+  return SortRank(value.type());
+}
+
+/// Helper function to compare two lists of different types
+template <typename Alloc, typename Alloc2, typename KeyType, typename VectorIndexIdType>
+inline std::weak_ordering CompareLists(const PropertyValueImpl<Alloc, KeyType, VectorIndexIdType> &first,
+                                       const PropertyValueImpl<Alloc2, KeyType, VectorIndexIdType> &second) {
+  const size_t size1 = first.ListSize();
+  const size_t size2 = second.ListSize();
+  const size_t common = std::min(size1, size2);
+
+  auto extract_type = [](const std::optional<std::variant<int, double>> &val,
+                         const PropertyValueImpl<Alloc, KeyType, VectorIndexIdType> &list,
+
+                         auto index) {
+    if (val) {
+      if (std::holds_alternative<int>(*val)) {
+        return PropertyValueType::Int;
+      }
+      return PropertyValueType::Double;
+    }
+    return list.ValueList().at(index).type();
+  };
+
+  // Element by element, and only then by length, which is how a list is ordered
+  // whichever representation holds it.
+  for (size_t i = 0; i < common; ++i) {
+    const auto val1 = GetNumericValueAt(first, i);
+    const auto val2 = GetNumericValueAt(second, i);
+
+    if (!val1 || !val2) {
+      const auto val1_type = extract_type(val1, first, i);
+      const auto val2_type = extract_type(val2, second, i);
+      return SortRank(val1_type) <=> SortRank(val2_type);
+    }
+
+    // Read through the same double comparison the scalars use, so a NaN inside
+    // a list is placed where a NaN beside one is.
+    auto const to_double = [](std::variant<int, double> const &v) {
+      return std::holds_alternative<int>(v) ? static_cast<double>(std::get<int>(v)) : std::get<double>(v);
+    };
+    if (auto const cmp_result = CompareDoublesNaNLast(to_double(*val1), to_double(*val2));
+        cmp_result != std::weak_ordering::equivalent) {
+      return cmp_result;
+    }
+  }
+
+  // One list is the start of the other, and the shorter comes first.
+  return size1 <=> size2;
 }
 
 // Note: this function is only used for backwards compatibility with the old list types
@@ -1133,7 +1137,8 @@ inline auto operator<=>(const PropertyValueImpl<Alloc, KeyType, VectorIndexIdTyp
       if (second.type() == PropertyValueType::DoubleList) {
         auto const &l1 = first.ValueDoubleList();
         auto const &l2 = second.ValueDoubleList();
-        return to_weak_order(std::lexicographical_compare_three_way(l1.begin(), l1.end(), l2.begin(), l2.end()));
+        return std::lexicographical_compare_three_way(
+            l1.begin(), l1.end(), l2.begin(), l2.end(), [](double a, double b) { return CompareDoublesNaNLast(a, b); });
       }
       return CompareLists(first, second);
     }
@@ -1141,9 +1146,14 @@ inline auto operator<=>(const PropertyValueImpl<Alloc, KeyType, VectorIndexIdTyp
       if (second.type() == PropertyValueType::NumericList) {
         auto const &l1 = first.ValueNumericList();
         auto const &l2 = second.ValueNumericList();
-        auto const numeric_three_way_cmp = [](auto const &v1, auto const &v2) { return CompareNumericValues(v1, v2); };
-        return to_weak_order(
-            std::lexicographical_compare_three_way(l1.begin(), l1.end(), l2.begin(), l2.end(), numeric_three_way_cmp));
+        auto const to_double = [](std::variant<int, double> const &v) {
+          return std::holds_alternative<int>(v) ? static_cast<double>(std::get<int>(v)) : std::get<double>(v);
+        };
+        auto const numeric_three_way_cmp = [&to_double](auto const &v1, auto const &v2) {
+          return CompareDoublesNaNLast(to_double(v1), to_double(v2));
+        };
+        return std::lexicographical_compare_three_way(
+            l1.begin(), l1.end(), l2.begin(), l2.end(), numeric_three_way_cmp);
       }
       return CompareLists(first, second);
     }
